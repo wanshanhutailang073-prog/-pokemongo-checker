@@ -22,32 +22,28 @@ def extract_iv_from_image(img: Image.Image):
     right_x = int(w * 0.4528)
     full_width = right_x - left_x
 
-    # こうげき・ぼうぎょ・HPの各ゲージ中心Y座標比率
+    # こうげき・ぼうぎょ・HPの各ゲージ中心Y座標比率（文字を避けるためピンポイント指定）
     y_ratios = [0.742, 0.794, 0.846]
 
     ivs = []
     for yr in y_ratios:
         yc = int(h * yr)
-        # 上下数ピクセルの範囲（帯状）を切り出して判定
-        band = arr[max(0, yc - 4):min(h, yc + 5), left_x:right_x + 5]
+        # 文字を拾わないよう、ゲージ中心の上下1ピクセル（計3px）のみを抽出
+        band = arr[max(0, yc - 1):min(h, yc + 2), left_x:right_x + 5]
         r = band[:, :, 0].astype(int)
         g = band[:, :, 1].astype(int)
         b = band[:, :, 2].astype(int)
 
-        # 通常時のオレンジ色、およびMAX(15)時のピンク赤色を検出
-        is_orange = (r > 200) & (g > 110) & (g < 195) & (b < 80)
-        is_pink = (r > 210) & (g > 80) & (g < 150) & (b > 95) & (b < 165)
-        mask = is_orange | is_pink
+        # 未充填のグレー枠（R,G,Bの差が小さい）を除外し、オレンジ〜ピンク赤の鮮やかな色のみ抽出
+        is_vivid_warm = (r > 190) & ((r - b) > 55) & (g < 200)
+        mask = is_vivid_warm
 
-        # いずれかの行で色がついているX座標（左端からの距離）を取得
         colored_xs = np.where(mask.any(axis=0))[0]
 
         if len(colored_xs) == 0:
-            # ゲージに色が全くない場合は個体値0
             ivs.append(0)
         else:
             max_x = colored_xs[-1]
-            # 1目盛りあたりの幅で割り、四捨五入して0〜15を算出
             val = int(round((max_x / full_width) * 15))
             val = max(0, min(15, val))
             ivs.append(val)
@@ -76,7 +72,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
     else:
         items_to_check = []
 
-        # 画像からの読み取り
         if uploaded_files:
             for f in uploaded_files:
                 img = Image.open(f)
@@ -86,7 +81,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 else:
                     items_to_check.append({"source": f.name, "iv": None})
 
-        # テキストからの読み取り
         if raw_ivs.strip():
             for line in raw_ivs.splitlines():
                 nums = list(map(int, re.findall(r'\d+', line)))
