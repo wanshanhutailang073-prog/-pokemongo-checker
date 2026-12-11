@@ -14,7 +14,7 @@ def install_browser():
 install_browser()
 
 st.title("みんポケ一括個体値チェッカー")
-st.caption("みんポケの条件付きURLと手持ちの個体値を一気に照合します。")
+st.caption("みんポケの条件付きURL（上位200位まで）と手持ちの個体値を一気に照合します。")
 
 url = st.text_input("1. みんポケの条件付きURLを貼り付け", placeholder="https://9db.jp?...")
 raw_ivs = st.text_area(
@@ -38,7 +38,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
         if not parsed_ivs:
             st.error("個体値を読み取れませんでした。「0 5 3」や「0/5/3」の形式で入力してください。")
         else:
-            with st.spinner("みんポケの条件データを取得中...（10〜20秒ほどかかります）"):
+            with st.spinner("みんポケの上位200位データを取得中...（数秒かかります）"):
                 try:
                     rank_map = {}
                     title_text = ""
@@ -59,19 +59,19 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                         if h3.count() > 0:
                             title_text = h3.inner_text()
 
-                        for _ in range(45):
-                            more_btn = page.locator("text=もっと見る").first
-                            if more_btn.is_visible():
-                                more_btn.click()
-                                page.wait_for_timeout(300)
-                            else:
-                                break
+                        # 「もっと見る」を1回だけ押して200位まで取得する
+                        more_btn = page.locator("text=もっと見る").first
+                        if more_btn.is_visible():
+                            more_btn.click()
+                            page.wait_for_timeout(800)
 
                         rows = page.locator("table tr").all()
                         for r in rows:
                             cells = [c.inner_text().strip() for c in r.locator("td").all()]
                             if len(cells) >= 7 and cells[0].isdigit():
                                 rank = int(cells[0])
+                                if rank > 200:
+                                    continue
                                 atk, dfn, hp = int(cells[1]), int(cells[2]), int(cells[3])
                                 pl, cp, scp = cells[4], cells[5], cells[6]
                                 if (atk, dfn, hp) not in rank_map:
@@ -85,7 +85,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
 
                     if title_text:
                         st.subheader(title_text)
-                    st.info(f"条件一致データ：{len(rank_map)} 通り取得完了")
+                    st.info(f"条件一致データ（上位200位以内）：{len(rank_map)} 通り取得完了")
 
                     results = []
                     for atk, dfn, hp in parsed_ivs:
@@ -102,7 +102,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                             })
                         else:
                             results.append({
-                                "判定": "❌ 圏外",
+                                "判定": "❌ 200位圏外",
                                 "個体値": iv_str,
                                 "順位": "-",
                                 "PL": "-",
