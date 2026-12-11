@@ -43,10 +43,17 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                     rank_map = {}
                     title_text = ""
                     with sync_playwright() as p:
-                        browser = p.chromium.launch(headless=True)
-                        page = browser.new_page()
-                        page.goto(url, timeout=60000, wait_until="networkidle")
-                        page.wait_for_timeout(2000)
+                        browser = p.chromium.launch(
+                            headless=True,
+                            args=["--no-sandbox", "--disable-dev-shm-usage"]
+                        )
+                        context = browser.new_context(
+                            user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+                        )
+                        page = context.new_page()
+                        page.goto(url, timeout=60000, wait_until="domcontentloaded")
+                        page.wait_for_selector("table tr td", timeout=30000)
+                        page.wait_for_timeout(1500)
 
                         h3 = page.locator("h3").first
                         if h3.count() > 0:
