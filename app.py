@@ -27,10 +27,10 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
 @st.cache_data(ttl=86400)
 def get_db():
     try:
-        b = "https://pogoapi.net"
-        sr = requests.get(b + "pokemon_stats.json", timeout=10).json()
-        er = requests.get(b + "pokemon_evolutions.json", timeout=10).json()
-        jt = requests.get("https://githubusercontent.com", timeout=10).text
+        h1, h2 = "pogoapi.net/api/v1/", "https://githubusercontent.com"
+        sr = requests.get("https://" + h1 + "pokemon_stats.json", timeout=10).json()
+        er = requests.get("https://" + h1 + "pokemon_evolutions.json", timeout=10).json()
+        jt = requests.get("https://" + h2 + "pokemon_species_names.csv", timeout=10).text
         st_m = {x["pokemon_name"]: (x["base_attack"], x["base_defense"], x["base_stamina"]) for x in sr if x.get("form") == "Normal"}
         pr_m = {ev["pokemon_name"]: it["pokemon_name"] for it in er for ev in it.get("evolutions", []) if ev.get("pokemon_name")}
         em, jm = {}, {}
@@ -123,8 +123,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                     st.subheader(f"🔍 {p_name}")
                     if cond: st.caption(f"条件：{cond}")
                     if cap and pre_st:
-                        t1 = min(rmap.items(), key=lambda x: x[1]["r"])
-                        st.warning(f"⚠️ **CP{cap}超過ライン（{pre_n}基準）**：進化前が **CP {calc_cp(*pre_st, *t1[0], float(t1[1]['pl']))}** 超えだと進化後にCP{cap}オーバー！")
+                        cps = [calc_cp(*pre_st, *iv_k, float(v["pl"])) for iv_k, v in rmap.items()]
+                        st.warning(f"⚠️ **進化前（{pre_n}）のCP上限**：**CP {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！")
+                        st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
                     prev = st.session_state.best_records.get(url)
                     pr = prev["rank"] if prev else 999999
                     cb, rows = None, []
@@ -134,7 +135,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                         elif iv in rmap:
                             inf = rmap[iv]
                             rn, ivs = inf["r"], f"{iv[0]}/{iv[1]}/{iv[2]}"
-                            ps = f"CP {calc_cp(*pre_st, *iv, float(inf['pl']))}まで" if pre_st else f"PL {inf['pl']}"
+                            ps = f"CP {calc_cp(*pre_st, *iv, float(inf['pl']))}以上は超過" if pre_st else f"PL {inf['pl']}"
                             cp_s = "👑更新!" if rn < pr else ("✨同率" if rn == pr else (f"{rn-pr}位下" if prev else "基準"))
                             if cb is None or rn < cb["rank"]: cb = {"name": p_name, "condition": cond, "rank": rn, "iv": ivs, "cp": inf["cp"], "pl": ps, "url": url}
                             rows.append({"判定": "👑更新" if rn < pr else "✅合格", "元": it["src"], "個体値": ivs, "順位": f"{rn}位", "進化前上限": ps, "進化後CP": inf["cp"], "比較": cp_s})
