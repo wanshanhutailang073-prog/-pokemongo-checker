@@ -1,4 +1,4 @@
-streamlit as st
+import streamlit as st
 import re, requests, math
 from bs4 import BeautifulSoup
 import pandas as pd
@@ -25,20 +25,30 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
     return max(10, int(math.floor((ba + ia) * math.sqrt(bd + id_) * math.sqrt(bh + ih) * (get_cpm(pl) ** 2) / 10)))
 
 @st.cache_data(ttl=86400)
-def get_pre_stats(pid, ua):
+def get_db():
     try:
-        s = BeautifulSoup(requests.get(f"https://9db.jp{pid}", headers={"User-Agent": ua}, timeout=10).content, "html.parser")
-        pre_id = pid
-        for a in s.find_all("a", href=True):
-            m = re.search(r'/pokemongo/data/(\d+)', a["href"])
-            if m and ("進化前" in a.get_text() or (a.parent and "進化前" in a.parent.get_text())):
-                pre_id = m.group(1); break
-        if pre_id != pid:
-            s = BeautifulSoup(requests.get(f"https://9db.jp{pre_id}", headers={"User-Agent": ua}, timeout=10).content, "html.parser")
-        pn = s.find("h1").get_text(strip=True).split("｜")[0].split("の")[0] if s.find("h1") else ""
-        ms = re.search(r'攻撃[：:\s]*(\d+).*?防御[：:\s]*(\d+).*?HP[：:\s]*(\d+)', s.get_text(), re.S)
-        return (pn, tuple(map(int, ms.groups()))) if ms else ("", None)
-    except: return "", None
+        b = "https://pogoapi.net"
+        sr = requests.get(b + "pokemon_stats.json", timeout=10).json()
+        er = requests.get(b + "pokemon_evolutions.json", timeout=10).json()
+        jt = requests.get("https://githubusercontent.com", timeout=10).text
+        st_m = {x["pokemon_name"]: (x["base_attack"], x["base_defense"], x["base_stamina"]) for x in sr if x.get("form") == "Normal"}
+        pr_m = {ev["pokemon_name"]: it["pokemon_name"] for it in er for ev in it.get("evolutions", []) if ev.get("pokemon_name")}
+        em, jm = {}, {}
+        for l in jt.splitlines()[1:]:
+            p = l.split(",")
+            if len(p) >= 3:
+                if p[1] == "9": em[p[0]] = p[2]
+                elif p[1] == "11": jm[p[2]] = p[0]
+        return st_m, pr_m, jm, em, {em[s]: j for j, s in jm.items() if s in em}
+    except: return {}, {}, {}, {}, {}
+
+def find_base(jp_name):
+    cl = re.sub(r'^(メガ|シャドウ|ライト|アローラ|ガラル|ヒスイ|パルデア)', '', jp_name).strip()
+    st_m, pr_m, jm, em, e2j = get_db()
+    en = em.get(jm.get(cl, ""))
+    if not en: return "", None
+    while en in pr_m and pr_m[en] in st_m: en = pr_m[en]
+    return (e2j.get(en, cl), st_m[en]) if en in st_m else ("", None)
 
 def extract_info(soup, url):
     name, cond = "", ""
@@ -51,11 +61,11 @@ def extract_info(soup, url):
         t = h3.get_text(strip=True)
         if t and "ステータスで絞り込み" not in t and "個体値ランク" not in t: cond = t; break
     qs = parse_qs(urlparse(url).query)
-    lc, pid = qs.get("lg", [""])[0], qs.get("id", [""])[0]
+    lc = qs.get("lg", [""])[0]
     lg = {"1": "スーパー", "2": "ハイパー", "3": "マスター", "0": "リトル"}.get(lc, "")
     cap = {"1": 1500, "2": 2500, "0": 500}.get(lc, None)
-    if not name: name = f"ID:{pid}"
-    return (f"{name}（{lg}）" if lg else name), cond, cap, pid
+    rn = name or f"ID:{qs.get('id', ['不明'])[0]}"
+    return rn, (f"{rn}（{lg}）" if lg else rn), cond, cap
 
 def extract_iv(img):
     arr = np.array(img.convert("RGB"))
@@ -86,72 +96,70 @@ if url.startswith("http") and url in st.session_state.best_records:
     st.success(f"🏆 【{rec['name']}】保存中ベスト：**{rec['rank']}位**（`{rec['iv']}` / CP {rec['cp']}）")
 
 files = st.file_uploader("スクショ画像（複数OK）", type=["png", "jpg", "jpeg"], accept_multiple_files=True)
-raw_ivs = st.text_area("手打ち入力（改行区切り）", height=75, placeholder="0 5 3\n9 8 14")
+raw_ivs = st.text_area("手打ち入力（改行区切り）", height=70, placeholder="0 5 3\n9 8 14")
 
 if st.button("一括判定する", type="primary", use_container_width=True):
     if not url.startswith("http"): st.error("URLを入力してください。")
     elif not files and not raw_ivs.strip(): st.error("画像か個体値を入力してください。")
     else:
         items = [{"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])]
-        for line in raw_ivs.splitlines():
-            nums = list(map(int, re.findall(r'\d+', line)))
-            if len(nums) >= 3: items.append({"src": "手入力", "iv": tuple(nums[:3])})
+        for l in raw_ivs.splitlines():
+            ns = list(map(int, re.findall(r'\d+', l)))
+            if len(ns) >= 3: items.append({"src": "手入力", "iv": tuple(ns[:3])})
         with st.spinner("解析中..."):
             try:
                 ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
                 soup = BeautifulSoup(requests.get(url, headers={"User-Agent": ua}, timeout=15).content, "html.parser")
-                p_name, cond, cap, pid = extract_info(soup, url)
-                pre_name, pre_stats = get_pre_stats(pid, ua) if pid else ("", None)
-                rank_map = {}
+                raw_n, p_name, cond, cap = extract_info(soup, url)
+                pre_n, pre_st = find_base(raw_n)
+                rmap = {}
                 for tr in soup.find_all("tr"):
                     tds = [td.get_text(strip=True) for td in tr.find_all("td")]
                     if len(tds) >= 7 and tds[0].isdigit() and int(tds[0]) <= 200:
                         k = (int(tds[1]), int(tds[2]), int(tds[3]))
-                        if k not in rank_map: rank_map[k] = {"r": int(tds[0]), "pl": tds[4], "cp": tds[5]}
-                if not rank_map: st.warning("表が読み取れませんでした。")
+                        if k not in rmap: rmap[k] = {"r": int(tds[0]), "pl": tds[4], "cp": tds[5]}
+                if not rmap: st.warning("表が読み取れませんでした。")
                 else:
                     st.subheader(f"🔍 {p_name}")
                     if cond: st.caption(f"条件：{cond}")
-                    if cap and pre_stats:
-                        top1 = min(rank_map.items(), key=lambda x: x[1]["r"])
-                        lim_cp = calc_cp(*pre_stats, *top1[0], float(top1[1]["pl"]))
-                        st.warning(f"⚠️ **CP{cap}超過ライン（{pre_name}基準）**：進化前のCPが **CP {lim_cp}** 超えだと進化後にCP{cap}オーバー！")
+                    if cap and pre_st:
+                        t1 = min(rmap.items(), key=lambda x: x[1]["r"])
+                        st.warning(f"⚠️ **CP{cap}超過ライン（{pre_n}基準）**：進化前が **CP {calc_cp(*pre_st, *t1[0], float(t1[1]['pl']))}** 超えだと進化後にCP{cap}オーバー！")
                     prev = st.session_state.best_records.get(url)
-                    prev_r = prev["rank"] if prev else 999999
-                    cur_best, rows = None, []
+                    pr = prev["rank"] if prev else 999999
+                    cb, rows = None, []
                     for it in items:
                         iv = it["iv"]
-                        if not iv: rows.append({"判定": "⚠️読取失敗", "元": it["src"], "個体値": "-", "順位": "-", "進化前上限CP": "-", "進化後CP": "-", "比較": "-"})
-                        elif iv in rank_map:
-                            inf = rank_map[iv]
-                            rn, iv_s = inf["r"], f"{iv[0]}/{iv[1]}/{iv[2]}"
-                            pre_s = f"CP {calc_cp(*pre_stats, *iv, float(inf['pl']))}まで" if pre_stats else f"PL {inf['pl']}"
-                            comp = "👑最高更新!" if rn < prev_r else ("✨同率" if rn == prev_r else (f"{rn-prev_r}位下" if prev else "基準"))
-                            if cur_best is None or rn < cur_best["rank"]: cur_best = {"name": p_name, "condition": cond, "rank": rn, "iv": iv_s, "cp": inf["cp"], "pl": pre_s, "url": url}
-                            rows.append({"判定": "👑更新" if rn < prev_r else "✅合格", "元": it["src"], "個体値": iv_s, "順位": f"{rn}位", "進化前上限CP": pre_s, "進化後CP": inf["cp"], "比較": comp})
-                        else: rows.append({"判定": "❌圏外", "元": it["src"], "個体値": f"{iv[0]}/{iv[1]}/{iv[2]}", "順位": "-", "進化前上限CP": "-", "進化後CP": "-", "比較": "-"})
-                    if cur_best and cur_best["rank"] < prev_r:
-                        st.session_state.best_records[url] = cur_best
+                        if not iv: rows.append({"判定": "⚠️失敗", "元": it["src"], "個体値": "-", "順位": "-", "進化前上限": "-", "進化後CP": "-", "比較": "-"})
+                        elif iv in rmap:
+                            inf = rmap[iv]
+                            rn, ivs = inf["r"], f"{iv[0]}/{iv[1]}/{iv[2]}"
+                            ps = f"CP {calc_cp(*pre_st, *iv, float(inf['pl']))}まで" if pre_st else f"PL {inf['pl']}"
+                            cp_s = "👑更新!" if rn < pr else ("✨同率" if rn == pr else (f"{rn-pr}位下" if prev else "基準"))
+                            if cb is None or rn < cb["rank"]: cb = {"name": p_name, "condition": cond, "rank": rn, "iv": ivs, "cp": inf["cp"], "pl": ps, "url": url}
+                            rows.append({"判定": "👑更新" if rn < pr else "✅合格", "元": it["src"], "個体値": ivs, "順位": f"{rn}位", "進化前上限": ps, "進化後CP": inf["cp"], "比較": cp_s})
+                        else: rows.append({"判定": "❌圏外", "元": it["src"], "個体値": f"{iv[0]}/{iv[1]}/{iv[2]}", "順位": "-", "進化前上限": "-", "進化後CP": "-", "比較": "-"})
+                    if cb and cb["rank"] < pr:
+                        st.session_state.best_records[url] = cb
                         st.balloons()
-                        st.success(f"🎉 新記録！{cur_best['rank']}位（{cur_best['iv']} / {cur_best['pl']}）を保存！")
+                        st.success(f"🎉 新記録！{cb['rank']}位（{cb['iv']} / {cb['pl']}）を保存！")
                     st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
             except Exception as e: st.error(f"エラー: {e}")
 
 st.divider()
-st.subheader("🏆 保存リスト＆CSVバックアップ")
-up_csv = st.file_uploader("📤 CSVから復元", type=["csv"])
-if up_csv and st.button("CSVを復元する", use_container_width=True):
-    for _, row in pd.read_csv(up_csv).iterrows():
-        u, rn = str(row["url"]), int(row["rank"])
+st.subheader("🏆 保存リスト＆CSV")
+up_csv = st.file_uploader("📤 CSV復元", type=["csv"])
+if up_csv and st.button("復元する", use_container_width=True):
+    for _, r in pd.read_csv(up_csv).iterrows():
+        u, rn = str(r["url"]), int(r["rank"])
         if u not in st.session_state.best_records or rn < st.session_state.best_records[u]["rank"]:
-            st.session_state.best_records[u] = {"name": str(row["name"]), "condition": str(row.get("condition", "")), "rank": rn, "iv": str(row["iv"]), "cp": str(row["cp"]), "pl": str(row["pl"]), "url": u}
+            st.session_state.best_records[u] = {"name": str(r["name"]), "condition": str(r.get("condition", "")), "rank": rn, "iv": str(r["iv"]), "cp": str(r["cp"]), "pl": str(r["pl"]), "url": u}
     st.rerun()
 
 if st.session_state.best_records:
     opts = {f"{v['name']}｜{v['rank']}位 ({v['iv']})": k for k, v in st.session_state.best_records.items()}
-    st.dataframe(pd.DataFrame([{"ポケモン": v["name"], "順位": f"{v['rank']}位", "個体値": v["iv"], "進化後CP": v["cp"], "上限CP": v["pl"]} for v in st.session_state.best_records.values()]), use_container_width=True, hide_index=True)
-    csv_data = pd.DataFrame(list(st.session_state.best_records.values())).to_csv(index=False).encode("utf-8-sig")
-    st.download_button("📥 CSVで保存", csv_data, "pokemongo_iv_backup.csv", "text/csv", use_container_width=True)
+    st.dataframe(pd.DataFrame([{"ポケモン": v["name"], "順位": f"{v['rank']}位", "個体値": v["iv"], "進化後CP": v["cp"], "進化前上限": v["pl"]} for v in st.session_state.best_records.values()]), use_container_width=True, hide_index=True)
+    st.download_button("📥 CSV保存", pd.DataFrame(list(st.session_state.best_records.values())).to_csv(index=False).encode("utf-8-sig"), "pogo_iv.csv", "text/csv", use_container_width=True)
     sel = st.selectbox("選択", list(opts.keys()), label_visibility="collapsed")
     b1, b2 = st.columns(2)
     with b1: st.button("📋 URLセット", on_click=lambda: st.session_state.update(url_input=opts[sel]), use_container_width=True)
