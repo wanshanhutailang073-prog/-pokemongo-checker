@@ -27,10 +27,11 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
 @st.cache_data(ttl=86400)
 def get_db():
     try:
-        h1, h2 = "pogoapi.net/api/v1/", "https://githubusercontent.com"
-        sr = requests.get("https://" + h1 + "pokemon_stats.json", timeout=10).json()
-        er = requests.get("https://" + h1 + "pokemon_evolutions.json", timeout=10).json()
-        jt = requests.get("https://" + h2 + "pokemon_species_names.csv", timeout=10).text
+        sr = requests.get("https://pogoapi.net", timeout=10).json()
+        er = requests.get("https://pogoapi.net", timeout=10).json()
+        # PokeAPIの日本語・英語種族名リスト（完全パス）
+        gh = "/".join(["https:/", "https://githubusercontent.com", "PokeAPI", "pokeapi", "master", "data", "v2", "csv", "pokemon_species_names.csv"])
+        jt = requests.get(gh, timeout=10).text
         st_m = {x["pokemon_name"]: (x["base_attack"], x["base_defense"], x["base_stamina"]) for x in sr if x.get("form") == "Normal"}
         pr_m = {ev["pokemon_name"]: it["pokemon_name"] for it in er for ev in it.get("evolutions", []) if ev.get("pokemon_name")}
         em, jm = {}, {}
