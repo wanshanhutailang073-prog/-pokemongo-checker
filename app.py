@@ -1,4 +1,4 @@
-import streamlit as st
+streamlit as st
 import re, requests, math
 from bs4 import BeautifulSoup
 import pandas as pd
