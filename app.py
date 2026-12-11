@@ -25,30 +25,20 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
     return max(10, int(math.floor((ba + ia) * math.sqrt(bd + id_) * math.sqrt(bh + ih) * (get_cpm(pl) ** 2) / 10)))
 
 @st.cache_data(ttl=86400)
-def get_pre_evo_stats(poke_id, ua):
-    """みんポケの個別ページから進化前ポケモンの種族値を自動取得する"""
+def get_pre_stats(pid, ua):
     try:
-        r = requests.get(f"https://9db.jp{poke_id}", headers={"User-Agent": ua}, timeout=10)
-        r.encoding = r.apparent_encoding
-        s = BeautifulSoup(r.text, "html.parser")
-        # 進化前リンクを探索
-        pre_id = poke_id
+        s = BeautifulSoup(requests.get(f"https://9db.jp{pid}", headers={"User-Agent": ua}, timeout=10).content, "html.parser")
+        pre_id = pid
         for a in s.find_all("a", href=True):
             m = re.search(r'/pokemongo/data/(\d+)', a["href"])
             if m and ("進化前" in a.get_text() or (a.parent and "進化前" in a.parent.get_text())):
-                pre_id = m.group(1)
-                break
-        if pre_id != poke_id:
-            r2 = requests.get(f"https://9db.jp{pre_id}", headers={"User-Agent": ua}, timeout=10)
-            r2.encoding = r2.apparent_encoding
-            s = BeautifulSoup(r2.text, "html.parser")
-        p_name = s.find("h1").get_text(strip=True).split("｜")[0].split("の")[0] if s.find("h1") else ""
-        txt = s.get_text()
-        m_stat = re.search(r'攻撃[：:\s]*(\d+).*?防御[：:\s]*(\d+).*?HP[：:\s]*(\d+)', txt, re.S)
-        if m_stat:
-            return p_name, tuple(map(int, m_stat.groups()))
-    except: pass
-    return "", None
+                pre_id = m.group(1); break
+        if pre_id != pid:
+            s = BeautifulSoup(requests.get(f"https://9db.jp{pre_id}", headers={"User-Agent": ua}, timeout=10).content, "html.parser")
+        pn = s.find("h1").get_text(strip=True).split("｜")[0].split("の")[0] if s.find("h1") else ""
+        ms = re.search(r'攻撃[：:\s]*(\d+).*?防御[：:\s]*(\d+).*?HP[：:\s]*(\d+)', s.get_text(), re.S)
+        return (pn, tuple(map(int, ms.groups()))) if ms else ("", None)
+    except: return "", None
 
 def extract_info(soup, url):
     name, cond = "", ""
@@ -109,11 +99,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
         with st.spinner("解析中..."):
             try:
                 ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
-                res = requests.get(url, headers={"User-Agent": ua}, timeout=15)
-                res.encoding = res.apparent_encoding
-                soup = BeautifulSoup(res.text, "html.parser")
+                soup = BeautifulSoup(requests.get(url, headers={"User-Agent": ua}, timeout=15).content, "html.parser")
                 p_name, cond, cap, pid = extract_info(soup, url)
-                pre_name, pre_stats = get_pre_evo_stats(pid, ua) if pid else ("", None)
+                pre_name, pre_stats = get_pre_stats(pid, ua) if pid else ("", None)
                 rank_map = {}
                 for tr in soup.find_all("tr"):
                     tds = [td.get_text(strip=True) for td in tr.find_all("td")]
@@ -127,7 +115,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                     if cap and pre_stats:
                         top1 = min(rank_map.items(), key=lambda x: x[1]["r"])
                         lim_cp = calc_cp(*pre_stats, *top1[0], float(top1[1]["pl"]))
-                        st.warning(f"⚠️ **CP{cap}超過ライン（{pre_name}基準）**：進化前のCPが **CP {lim_cp}** を超えていると、進化後にCP{cap}をオーバーします！")
+                        st.warning(f"⚠️ **CP{cap}超過ライン（{pre_name}基準）**：進化前のCPが **CP {lim_cp}** 超えだと進化後にCP{cap}オーバー！")
                     prev = st.session_state.best_records.get(url)
                     prev_r = prev["rank"] if prev else 999999
                     cur_best, rows = None, []
@@ -167,5 +155,6 @@ if st.session_state.best_records:
     sel = st.selectbox("選択", list(opts.keys()), label_visibility="collapsed")
     b1, b2 = st.columns(2)
     with b1: st.button("📋 URLセット", on_click=lambda: st.session_state.update(url_input=opts[sel]), use_container_width=True)
-    with b2:if st.button("🗑️ 1件削除", use_container_width=True): del st.session_state.best_records[opts[sel]]; st.rerun()
-if st.button("全削除", use_container_width=True): st.session_state.best_records = {}; st.rerun()
+    with b2:
+        if st.button("🗑️ 1件削除", use_container_width=True): del st.session_state.best_records[opts[sel]]; st.rerun()
+    if st.button("全削除", use_container_width=True): st.session_state.best_records = {}; st.rerun()
