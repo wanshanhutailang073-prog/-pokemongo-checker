@@ -12,70 +12,45 @@ st.title("みんポケ一括個体値チェッカー")
 st.caption("みんポケの条件付きURLと、スクショ画像（複数枚OK）または手打ち個体値を一括照合します。")
 
 def extract_iv_from_image(img: Image.Image):
-    """評価画面のスクリーンショットから攻撃・防御・HPの個体値(0〜15)を推定する"""
+    """iPhone評価画面のスクリーンショットから攻撃・防御・HPの個体値(0〜15)を精密計測する"""
     img_rgb = img.convert("RGB")
     w, h = img_rgb.size
     arr = np.array(img_rgb)
 
-    # 評価バーのオレンジ〜赤色（MAX時のピンク赤も含む）のピクセルを検出
-    r, g, b = arr[:, :, 0].astype(int), arr[:, :, 1].astype(int), arr[:, :, 2].astype(int)
-    is_orange = (r > 200) & (g > 110) & (g < 195) & (b < 80)
-    is_pink = (r > 210) & (g > 80) & (g < 150) & (b > 95) & (b < 165)
-    bar_mask = is_orange | is_pink
+    # お使いのiPhone実機データから算出した正確なゲージ座標比率
+    left_x = int(w * 0.1158)
+    right_x = int(w * 0.4528)
+    full_width = right_x - left_x
 
-    # バーが存在するX範囲（画面左側の評価枠内）を制限
-    x_min, x_max = int(w * 0.08), int(w * 0.55)
-    sub_mask = bar_mask[:, x_min:x_max]
-
-    # 各行（Y座標）でバーの色が一定幅以上続いている行を抽出
-    row_counts = sub_mask.sum(axis=1)
-    active_rows = np.where(row_counts > (w * 0.02))[0]
-
-    if len(active_rows) < 6:
-        return None
-
-    # 連続するY座標の塊（攻撃・防御・HPの3本のバー）に分割
-    groups = []
-    current_group = [active_rows[0]]
-    for y in active_rows[1:]:
-        if y <= current_group[-1] + 5:
-            current_group.append(y)
-        else:
-            if len(current_group) >= 3:
-                groups.append(current_group)
-            current_group = [y]
-    if len(current_group) >= 3:
-        groups.append(current_group)
-
-    # 画面下半分にある3本のバー（攻撃・防御・HP）を取得
-    lower_groups = [g for g in groups if np.mean(g) > h * 0.50]
-    if len(lower_groups) < 3:
-        return None
-    target_bars = lower_groups[-3:]
-
-    # ゲージの左端基準と、MAX（15）時の幅を推定
-    bar_lefts = []
-    bar_rights = []
-    for g in target_bars:
-        y_mid = int(np.mean(g))
-        xs = np.where(sub_mask[y_mid, :])[0]
-        if len(xs) > 0:
-            bar_lefts.append(xs[0])
-            bar_rights.append(xs[-1])
-
-    if len(bar_lefts) < 3:
-        return None
-
-    left_edge = min(bar_lefts)
-    # 評価バーの全長は画面幅の約34.5%（iPhone標準比率）
-    full_width = w * 0.345
+    # こうげき・ぼうぎょ・HPの各ゲージ中心Y座標比率
+    y_ratios = [0.742, 0.794, 0.846]
 
     ivs = []
-    for right in bar_rights:
-        filled = max(0, right - left_edge)
-        val = int(round((filled / full_width) * 15))
-        val = max(0, min(15, val))
-        ivs.append(val)
+    for yr in y_ratios:
+        yc = int(h * yr)
+        # 上下数ピクセルの範囲（帯状）を切り出して判定
+        band = arr[max(0, yc - 4):min(h, yc + 5), left_x:right_x + 5]
+        r = band[:, :, 0].astype(int)
+        g = band[:, :, 1].astype(int)
+        b = band[:, :, 2].astype(int)
+
+        # 通常時のオレンジ色、およびMAX(15)時のピンク赤色を検出
+        is_orange = (r > 200) & (g > 110) & (g < 195) & (b < 80)
+        is_pink = (r > 210) & (g > 80) & (g < 150) & (b > 95) & (b < 165)
+        mask = is_orange | is_pink
+
+        # いずれかの行で色がついているX座標（左端からの距離）を取得
+        colored_xs = np.where(mask.any(axis=0))[0]
+
+        if len(colored_xs) == 0:
+            # ゲージに色が全くない場合は個体値0
+            ivs.append(0)
+        else:
+            max_x = colored_xs[-1]
+            # 1目盛りあたりの幅で割り、四捨五入して0〜15を算出
+            val = int(round((max_x / full_width) * 15))
+            val = max(0, min(15, val))
+            ivs.append(val)
 
     return tuple(ivs)
 
@@ -106,7 +81,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             for f in uploaded_files:
                 img = Image.open(f)
                 iv = extract_iv_from_image(img)
-                if iv:
+                if iv is not None:
                     items_to_check.append({"source": f.name, "iv": iv})
                 else:
                     items_to_check.append({"source": f.name, "iv": None})
