@@ -89,7 +89,8 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 items.append({"src": "手入力", "iv": tuple(nums[:3])})
         with st.spinner("解析中..."):
             try:
-                res = requests.get(url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15)
+                ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+                res = requests.get(url, headers={"User-Agent": ua}, timeout=15)
                 res.encoding = res.apparent_encoding
                 soup = BeautifulSoup(res.text, "html.parser")
                 p_name, cond = extract_pokemon_info(soup, url)
@@ -101,7 +102,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                         if iv_key not in rank_map:
                             rank_map[iv_key] = {"r": int(tds[0]), "pl": tds[4], "cp": tds[5]}
                 if not rank_map:
-                    st.warning("表が読み取れませんでした。")
+                    st.warning("表が読み取れませんでした。URLが正しいか確認してください。")
                 else:
                     st.subheader(f"🔍 {p_name}")
                     if cond:
