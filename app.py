@@ -12,41 +12,73 @@ st.title("みんポケ一括個体値チェッカー")
 st.caption("みんポケの条件付きURLと、スクショ画像（複数枚OK）または手打ち個体値を一括照合します。")
 
 def extract_iv_from_image(img: Image.Image):
-    """iPhone評価画面のスクリーンショットから攻撃・防御・HPの個体値(0〜15)を精密計測する"""
+    """評価画面の白いカード領域を基準に、3本のゲージ(0〜15)を正確に計測する"""
     img_rgb = img.convert("RGB")
     w, h = img_rgb.size
     arr = np.array(img_rgb)
 
-    # お使いのiPhone実機データから算出した正確なゲージ座標比率
-    left_x = int(w * 0.1158)
-    right_x = int(w * 0.4528)
-    full_width = right_x - left_x
+    # 1. 画面左下にある白い評価カードの領域を検出
+    # 評価カードは画面幅の約8%〜52%、高さの約65%〜88%付近にある
+    card_x1, card_x2 = int(w * 0.08), int(w * 0.52)
+    card_y1, card_y2 = int(h * 0.65), int(h * 0.88)
+    card = arr[card_y1:card_y2, card_x1:card_x2]
 
-    # こうげき・ぼうぎょ・HPの各ゲージ中心Y座標比率（文字を避けるためピンポイント指定）
-    y_ratios = [0.742, 0.794, 0.846]
+    r = card[:, :, 0].astype(int)
+    g = card[:, :, 1].astype(int)
+    b = card[:, :, 2].astype(int)
+
+    # 2. ゲージの色（通常時のオレンジ、MAX時のピンク赤）だけを抽出
+    # 白背景(R,G,Bすべて高い)やグレー枠(R,G,Bが近い)を厳密に除外
+    is_gauge_color = (r > 205) & ((r - b) > 65) & (g > 70) & (g < 190)
+
+    # 3. 縦方向（Y軸）にスキャンして、ゲージの帯が存在するY座標を特定
+    row_hits = is_gauge_color.sum(axis=1)
+    # ゲージの太さ分（数ピクセル）だけ色がある行を抽出（文字行は幅が広すぎる・分散する）
+    ch, cw = card.shape[:2]
+
+    # ゲージはカード内のX=8%〜88%の位置に収まる
+    gx1, gx2 = int(cw * 0.08), int(cw * 0.88)
+    gauge_area = is_gauge_color[:, gx1:gx2]
+    g_width = gx2 - gx1
+
+    # 3本のバーはカード内でほぼ等間隔に並んでいる
+    # カードの上端・下端（白い四角の境界）を検出して相対位置を確定
+    is_white_card = (r > 235) & (g > 235) & (b > 235)
+    white_rows = np.where(is_white_card.mean(axis=1) > 0.5)[0]
+
+    if len(white_rows) < 20:
+        return None
+
+    top_y = white_rows[0]
+    bot_y = white_rows[-1]
+    card_h = bot_y - top_y
+
+    if card_h < 50:
+        return None
+
+    # 白い評価カードの上端からの相対比率で3本のゲージ中心Yを算出
+    # 攻撃: 約31%, 防御: 約58%, HP: 約85%
+    bar_ratios = [0.31, 0.58, 0.85]
 
     ivs = []
-    for yr in y_ratios:
-        yc = int(h * yr)
-        # 文字を拾わないよう、ゲージ中心の上下1ピクセル（計3px）のみを抽出
-        band = arr[max(0, yc - 1):min(h, yc + 2), left_x:right_x + 5]
-        r = band[:, :, 0].astype(int)
-        g = band[:, :, 1].astype(int)
-        b = band[:, :, 2].astype(int)
-
-        # 未充填のグレー枠（R,G,Bの差が小さい）を除外し、オレンジ〜ピンク赤の鮮やかな色のみ抽出
-        is_vivid_warm = (r > 190) & ((r - b) > 55) & (g < 200)
-        mask = is_vivid_warm
-
-        colored_xs = np.where(mask.any(axis=0))[0]
+    for br in bar_ratios:
+        yc = int(top_y + card_h * br)
+        # ゲージの芯（上下2px）のピクセルを取得
+        strip = gauge_area[max(0, yc - 2):min(ch, yc + 3), :]
+        colored_xs = np.where(strip.any(axis=0))[0]
 
         if len(colored_xs) == 0:
             ivs.append(0)
         else:
-            max_x = colored_xs[-1]
-            val = int(round((max_x / full_width) * 15))
-            val = max(0, min(15, val))
-            ivs.append(val)
+            # 左端（0の位置）から右端までの距離を計測
+            # 最初の着色ピクセルが左端付近にあることを確認
+            if colored_xs[0] > g_width * 0.15:
+                ivs.append(0)
+            else:
+                filled_len = colored_xs[-1]
+                val = int(round((filled_len / g_width) * 15))
+                val = max(0, min(15, val))
+                ivs.append(val)
 
     return tuple(ivs)
 
