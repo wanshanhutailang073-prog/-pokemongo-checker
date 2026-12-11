@@ -2,3 +2,11 @@ libnss3
 libatk-bridge2.0-0
 libgbm1
 libasound2
+libxcomposite1
+libxdamage1
+libxrandr2
+libxkbcommon0
+libpangocairo-1.0-0
+libcairo2
+libcups2
+libdrm2
