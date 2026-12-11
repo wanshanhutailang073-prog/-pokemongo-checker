@@ -38,21 +38,25 @@ if st.button("一括判定する", type="primary", use_container_width=True):
         if not parsed_ivs:
             st.error("個体値を読み取れませんでした。「0 5 3」や「0/5/3」の形式で入力してください。")
         else:
-            with st.spinner("みんポケの上位200位データを取得中...（数秒かかります）"):
+            with st.spinner("みんポケの上位200位データを高速取得中..."):
                 try:
                     rank_map = {}
                     title_text = ""
                     with sync_playwright() as p:
                         browser = p.chromium.launch(
                             headless=True,
-                            args=["--no-sandbox", "--disable-dev-shm-usage"]
+                            args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
                         )
                         context = browser.new_context(
                             user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
                         )
                         page = context.new_page()
-                        page.goto(url, timeout=60000, wait_until="commit")
-                        page.wait_for_selector("table tr td", timeout=30000)
+
+                        # 画像・フォント・動画・広告などの重い通信をブロックして高速化
+                        page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] else route.continue_())
+
+                        page.goto(url, timeout=90000, wait_until="domcontentloaded")
+                        page.wait_for_selector("table tr td", timeout=60000)
                         page.wait_for_timeout(1500)
 
                         h3 = page.locator("h3").first
@@ -63,7 +67,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                         more_btn = page.locator("text=もっと見る").first
                         if more_btn.is_visible():
                             more_btn.click()
-                            page.wait_for_timeout(800)
+                            page.wait_for_timeout(1000)
 
                         rows = page.locator("table tr").all()
                         for r in rows:
