@@ -11,9 +11,14 @@ st.set_page_config(page_title="みんポケ一括個体値チェッカー", layo
 
 if "best_records" not in st.session_state:
     st.session_state.best_records = {}
+if "url_input" not in st.session_state:
+    st.session_state.url_input = ""
+
+def clear_url():
+    st.session_state.url_input = ""
 
 st.title("みんポケ一括個体値チェッカー")
-st.caption("ポケモン名の自動表示＆一番良かった個体の保存・削除に対応！")
+st.caption("ワンタップでURL消去＆保存済みURLの呼び出し・ベスト個体比較に対応！")
 
 def extract_pokemon_info(soup: BeautifulSoup, url: str):
     pokemon_name, condition_title = "", ""
@@ -86,7 +91,12 @@ def extract_iv_from_image(img: Image.Image):
             ivs.append(max(0, min(15, val)))
     return tuple(ivs)
 
-url = st.text_input("1. みんポケの条件付きURLを貼り付け", placeholder="https://9db.jp?...")
+st.markdown("**1. みんポケの条件付きURLを貼り付け**")
+u_col1, u_col2 = st.columns([5, 1])
+with u_col1:
+    url = st.text_input("URL入力", key="url_input", placeholder="https://9db.jp?...", label_visibility="collapsed")
+with u_col2:
+    st.button("✕", on_click=clear_url, use_container_width=True, help="URLをワンタップで消去")
 
 if url.startswith("http") and url in st.session_state.best_records:
     rec = st.session_state.best_records[url]
@@ -192,14 +202,17 @@ else:
 
     st.dataframe(pd.DataFrame(saved_list), use_container_width=True, hide_index=True)
 
-    c1, c2 = st.columns([3, 1])
+    selected_label = st.selectbox("操作する記録を選択", list(options_map.keys()), label_visibility="collapsed")
+    c1, c2 = st.columns(2)
     with c1:
-        del_target = st.selectbox("削除する記録", list(options_map.keys()), label_visibility="collapsed")
+        def load_selected_url():
+            st.session_state.url_input = options_map[selected_label]
+        st.button("📋 このURLを上にセット", on_click=load_selected_url, use_container_width=True)
     with c2:
-        if st.button("選択を削除", use_container_width=True):
-            del st.session_state.best_records[options_map[del_target]]
+        if st.button("🗑️ この記録を削除", use_container_width=True):
+            del st.session_state.best_records[options_map[selected_label]]
             st.rerun()
 
-    if st.button("🗑️ 保存リストをすべて削除", use_container_width=True):
+    if st.button("保存リストをすべて削除", use_container_width=True):
         st.session_state.best_records = {}
         st.rerun()
