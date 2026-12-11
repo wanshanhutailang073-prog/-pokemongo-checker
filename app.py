@@ -51,7 +51,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                             user_agent="Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
                         )
                         page = context.new_page()
-                        page.goto(url, timeout=60000, wait_until="domcontentloaded")
+                        page.goto(url, timeout=60000, wait_until="commit")
                         page.wait_for_selector("table tr td", timeout=30000)
                         page.wait_for_timeout(1500)
 
