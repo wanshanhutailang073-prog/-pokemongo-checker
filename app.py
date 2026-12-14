@@ -263,12 +263,10 @@ def query_9db_single_iv(base_url, ia, id_, ih):
       "html.parser",
   )
 
-  # 検索結果のミニ表（例: 4/9/9 | PL27 CP1500 | 1498 | 105位/3603通り）を探す
   iv_str = f"{ia}/{id_}/{ih}"
   for tr in soup.find_all("tr"):
     tds = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
     if len(tds) >= 4 and tds[0].replace(" ", "") == iv_str:
-      # tds[1]: "PL27 CP1500", tds[3]: "105位/3603通り" や "条件外"
       m_pl = re.search(r"PL\s*(\d+(?:\.\d+)?)", tds[1])
       m_cp = re.search(r"CP\s*(\d+)", tds[1])
       pl_val = float(m_pl.group(1)) if m_pl else None
@@ -350,6 +348,14 @@ files = st.file_uploader(
     accept_multiple_files=True,
     key=f"files_{gen}",
 )
+
+if files or st.session_state.get(f"raw_ivs_{gen}", "").strip():
+  st.button(
+      "🧹 画像・手書き入力を一括クリア",
+      on_click=reset_inputs,
+      use_container_width=True,
+  )
+
 raw_ivs = st.text_area(
     "手打ち入力（改行区切り）",
     height=70,
@@ -357,12 +363,8 @@ raw_ivs = st.text_area(
     key=f"raw_ivs_{gen}",
 )
 
-if files or raw_ivs.strip():
-  st.button(
-      "🧹 画像・手書き入力を一括クリア",
-      on_click=reset_inputs,
-      use_container_width=True,
-  )
+st.write("")
+st.write("")
 
 if st.button("一括判定する", type="primary", use_container_width=True):
   if not url.startswith("http"):
