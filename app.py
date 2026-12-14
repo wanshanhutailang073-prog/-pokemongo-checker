@@ -9,10 +9,8 @@ from PIL import Image
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="みんポケ・9db一括チェッカー", layout="centered")
+st.set_page_config(page_title="個体値一括チェッカー", layout="centered")
 
-if "best_records" not in st.session_state:
-  st.session_state.best_records = {}
 if "url_input" not in st.session_state:
   st.session_state.url_input = ""
 if "url_history" not in st.session_state:
@@ -24,12 +22,10 @@ if "last_url" not in st.session_state:
 
 
 def reset_inputs():
-  """スクショ画像と手書き入力を一括クリア"""
   st.session_state.input_gen += 1
 
 
 def on_url_change():
-  """URL入力欄が変更されたら画像と手書き入力もクリア"""
   new_url = st.session_state.url_input.strip()
   if new_url != st.session_state.last_url:
     st.session_state.last_url = new_url
@@ -37,21 +33,18 @@ def on_url_change():
 
 
 def clear_url():
-  """URL欄の✕ボタン：URL・画像・手書き入力をすべてクリア"""
   st.session_state.url_input = ""
   st.session_state.last_url = ""
   reset_inputs()
 
 
 def select_url_and_reset(target_url):
-  """履歴や保存リストからURLをセットし、画像と手書き入力をクリア"""
   st.session_state.url_input = target_url
   st.session_state.last_url = target_url
   reset_inputs()
 
 
 def add_url_history(u, label):
-  """使ったURLとポケモン名を履歴の先頭に追加（重複は最新に更新）"""
   u = u.strip()
   if not u.startswith("http"):
     return
@@ -104,7 +97,6 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
 
 
 def calc_max_pl_and_cp(ba, bd, bh, ia, id_, ih, cap, max_pl=50.0):
-  """リーグ上限cap以下で最大となるPLとCPを返す"""
   if not cap:
     return max_pl, calc_cp(ba, bd, bh, ia, id_, ih, max_pl)
   best_pl = 1.0
@@ -122,7 +114,6 @@ def calc_max_pl_and_cp(ba, bd, bh, ia, id_, ih, cap, max_pl=50.0):
 
 
 def calc_scp(ba, bd, bh, ia, id_, ih, pl):
-  """簡易SCP（攻撃実数値 * 防御実数値 * HP実数値）"""
   cpm = get_cpm(pl)
   atk = (ba + ia) * cpm
   dfn = (bd + id_) * cpm
@@ -132,7 +123,6 @@ def calc_scp(ba, bd, bh, ia, id_, ih, pl):
 
 @st.cache_data(ttl=86400)
 def build_all_iv_ranks(post_st, cap, max_pl):
-  """全4,096通りの個体値のSCP順位表を返す: { (atk, def, hp): (rank, total, pl, cp) }"""
   if not post_st:
     return {}
   ba, bd, bh = post_st
@@ -145,10 +135,10 @@ def build_all_iv_ranks(post_st, cap, max_pl):
         scored.append(((ia, id_, ih), scp, pl, cp))
   scored.sort(key=lambda x: x[1], reverse=True)
   total = len(scored)
-  rank_map = {}
-  for idx, (iv_k, _, pl, cp) in enumerate(scored, start=1):
-    rank_map[iv_k] = (idx, total, pl, cp)
-  return rank_map
+  return {
+      iv_k: (idx, total, pl, cp)
+      for idx, (iv_k, _, pl, cp) in enumerate(scored, start=1)
+  }
 
 
 def parse_pl(pl_val):
@@ -208,7 +198,6 @@ def get_db():
 
 
 def find_stats(jp_name):
-  """進化後ステータスと、進化元（一番最初の進化前）の名前・ステータスを返す"""
   cl = re.sub(
       r"^(メガ|シャドウ|ライト|アローラ|ガラル|ヒスイ|パルデア)",
       "",
@@ -231,20 +220,20 @@ def find_stats(jp_name):
 
 def extract_info(soup, url):
   name, cond = "", ""
-  candidates = []
   for tag in [soup.find("h1"), soup.find("h2"), soup.title]:
-    if tag:
-      candidates.append(tag.get_text(strip=True))
-  for t in candidates:
+    if not tag:
+      continue
+    t = tag.get_text(" ", strip=True)
     if "の個体値" in t:
       name = t.split("の個体値")[0].strip()
       break
     m = re.search(
-        r"^([^\s（(【]+)\s*[（(](?:スーパー|ハイパー|マスター|リトル)", t
+        r"([^\s（(【]+)\s*[（(](?:スーパー|ハイパー|マスター|リトル)", t
     )
     if m:
       name = m.group(1).strip()
       break
+
   if not name:
     sel = soup.find("select", {"id": "id"}) or soup.find(
         "select", {"name": "id"}
@@ -279,16 +268,13 @@ def extract_info(soup, url):
 
 
 def parse_rank_table(soup):
-  """みんポケ・9db.jp の個体値ランキング表から { (atk, def, hp): {r, pl, cp} } を抽出"""
   rmap = {}
   for tr in soup.find_all("tr"):
     tds = [td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
     if len(tds) < 6:
       continue
     r_num = parse_int(tds[0])
-    if r_num is None or r_num <= 0:
-      continue
-    if not re.fullmatch(r"\d+\s*位?", tds[0]):
+    if r_num is None or r_num <= 0 or not re.fullmatch(r"\d+\s*位?", tds[0]):
       continue
     if not (tds[1].isdigit() and tds[2].isdigit() and tds[3].isdigit()):
       continue
@@ -332,7 +318,7 @@ def extract_iv(img):
   return tuple(ivs)
 
 
-st.title("みんポケ・9db一括チェッカー")
+st.title("個体値一括チェッカー")
 
 c1, c2 = st.columns([5, 1])
 with c1:
@@ -340,7 +326,7 @@ with c1:
       "URL",
       key="url_input",
       on_change=on_url_change,
-      placeholder="みんポケ または 9db のURLを貼り付け",
+      placeholder="URLを貼り付け",
       label_visibility="collapsed",
   )
 with c2:
@@ -360,13 +346,6 @@ if st.session_state.url_history:
   if picked_url and picked_url != st.session_state.url_input:
     select_url_and_reset(picked_url)
     st.rerun()
-
-if url.startswith("http") and url in st.session_state.best_records:
-  rec = st.session_state.best_records[url]
-  st.success(
-      f"🏆 【{rec['name']}】保存中ベスト：**{rec['rank']}位**（`{rec['iv']}`"
-      f" / CP {rec['cp']}）"
-  )
 
 gen = st.session_state.input_gen
 files = st.file_uploader(
@@ -426,10 +405,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
           st.subheader(f"🔍 {p_name}")
           if cond:
             st.caption(f"条件：{cond}")
-            if "damage" in url or "与ダメ" in cond or "被ダメ" in cond:
-              st.caption(
-                  "※与ダメ/被ダメ条件付きの順位は9db側の絞り込み対象外となる場合があり、順位は全個体値SCP基準の参考値になります。"
-              )
 
           if cap and pre_st:
             cps = []
@@ -450,47 +425,36 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               )
               st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
 
-          prev = st.session_state.best_records.get(url)
-          pr = prev["rank"] if prev else 999999
-          cb, rows = None, []
-
+          rows = []
           for it in items:
             iv = it["iv"]
             if not iv:
               rows.append({
-                  "判定": "⚠️失敗",
                   "元": it["src"],
                   "個体値": "-",
                   "順位": "-",
                   "進化前上限": "-",
                   "進化後CP": "-",
-                  "比較": "-",
               })
               continue
 
             ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
             if iv in rmap:
               inf = rmap[iv]
-              rn = inf["r"]
               pl_num = parse_pl(inf["pl"])
               after_cp = str(inf["cp"])
-              rank_disp = f"{rn}位"
-              in_table = True
+              rank_disp = f"{inf['r']}位"
             elif iv in all_ranks:
               scp_rank, total_cnt, pl_num, after_cp_val = all_ranks[iv]
-              rn = scp_rank
               after_cp = f"CP{after_cp_val} (PL{pl_num:g})"
-              rank_disp = f"{scp_rank}位/{total_cnt}(SCP)"
-              in_table = True
+              rank_disp = f"{scp_rank}位(全{total_cnt}通り)"
             else:
               rows.append({
-                  "判定": "❌圏外",
                   "元": it["src"],
                   "個体値": ivs,
                   "順位": "-",
                   "進化前上限": "-",
                   "進化後CP": "-",
-                  "比較": "-",
               })
               continue
 
@@ -514,116 +478,16 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             else:
               ps = f"PL {pl_num}" if pl_num is not None else "-"
 
-            if in_table:
-              cp_s = (
-                  "👑更新!"
-                  if rn < pr
-                  else (
-                      "✨同率"
-                      if rn == pr
-                      else (f"{rn-pr}位下" if prev else "基準")
-                  )
-              )
-              if cb is None or rn < cb["rank"]:
-                cb = {
-                    "name": p_name,
-                    "condition": cond,
-                    "rank": rn,
-                    "iv": ivs,
-                    "cp": after_cp,
-                    "pl": ps,
-                    "url": url,
-                }
-              judge = "👑更新" if rn < pr else "✅合格"
-            else:
-              cp_s = "-"
-              judge = "❌圏外"
-
             rows.append({
-                "判定": judge,
                 "元": it["src"],
                 "個体値": ivs,
                 "順位": rank_disp,
                 "進化前上限": ps,
                 "進化後CP": after_cp,
-                "比較": cp_s,
             })
 
-          if cb and cb["rank"] < pr:
-            st.session_state.best_records[url] = cb
-            st.balloons()
-            st.success(
-                f"🎉 新記録！{cb['rank']}位（{cb['iv']} / {cb['pl']}）を保存！"
-            )
           st.dataframe(
               pd.DataFrame(rows), use_container_width=True, hide_index=True
           )
       except Exception as e:
         st.error(f"エラー: {e}")
-
-st.divider()
-st.subheader("🏆 保存リスト＆CSV")
-up_csv = st.file_uploader("📤 CSV復元", type=["csv"])
-if up_csv and st.button("復元する", use_container_width=True):
-  for _, r in pd.read_csv(up_csv).iterrows():
-    u, rn = str(r["url"]), int(r["rank"])
-    nm = str(r["name"])
-    add_url_history(u, nm)
-    if (
-        u not in st.session_state.best_records
-        or rn < st.session_state.best_records[u]["rank"]
-    ):
-      st.session_state.best_records[u] = {
-          "name": nm,
-          "condition": str(r.get("condition", "")),
-          "rank": rn,
-          "iv": str(r["iv"]),
-          "cp": str(r["cp"]),
-          "pl": str(r["pl"]),
-          "url": u,
-      }
-  st.rerun()
-
-if st.session_state.best_records:
-  opts = {
-      f"{v['name']}｜{v['rank']}位 ({v['iv']})": k
-      for k, v in st.session_state.best_records.items()
-  }
-  st.dataframe(
-      pd.DataFrame([
-          {
-              "ポケモン": v["name"],
-              "順位": f"{v['rank']}位",
-              "個体値": v["iv"],
-              "進化後CP": v["cp"],
-              "進化前上限": v["pl"],
-          }
-          for v in st.session_state.best_records.values()
-      ]),
-      use_container_width=True,
-      hide_index=True,
-  )
-  st.download_button(
-      "📥 CSV保存",
-      pd.DataFrame(list(st.session_state.best_records.values()))
-      .to_csv(index=False)
-      .encode("utf-8-sig"),
-      "pogo_iv.csv",
-      "text/csv",
-      use_container_width=True,
-  )
-  sel = st.selectbox("選択", list(opts.keys()), label_visibility="collapsed")
-  b1, b2 = st.columns(2)
-  with b1:
-    st.button(
-        "📋 URLセット",
-        on_click=lambda: select_url_and_reset(opts[sel]),
-        use_container_width=True,
-    )
-  with b2:
-    if st.button("🗑️ 1件削除", use_container_width=True):
-      del st.session_state.best_records[opts[sel]]
-      st.rerun()
-  if st.button("全削除", use_container_width=True):
-    st.session_state.best_records = {}
-    st.rerun()
