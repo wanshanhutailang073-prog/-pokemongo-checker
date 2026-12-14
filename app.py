@@ -11,6 +11,48 @@ import streamlit as st
 
 st.set_page_config(page_title="個体値一括チェッカー", layout="centered")
 
+# スマホで縦に長くなりすぎないよう、ボタン・余白をコンパクトにするCSS
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 1.2rem;
+        padding-bottom: 2rem;
+        padding-left: 0.7rem;
+        padding-right: 0.7rem;
+    }
+    div[data-testid="stHorizontalBlock"] {
+        gap: 3px !important;
+    }
+    div[data-testid="stButton"] > button {
+        padding: 0.18rem 0.05rem !important;
+        min-height: 1.95rem !important;
+        height: 1.95rem !important;
+        font-size: 0.78rem !important;
+        font-weight: 600 !important;
+        border-radius: 6px !important;
+        border: 1px solid rgba(128, 128, 128, 0.35) !important;
+    }
+    .iv-row-label {
+        font-size: 0.82rem;
+        font-weight: 700;
+        margin-top: 0.35rem;
+        margin-bottom: 0.1rem;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+    }
+    .iv-cur-badge {
+        font-size: 0.78rem;
+        padding: 0.05rem 0.45rem;
+        border-radius: 999px;
+        background: rgba(255, 75, 75, 0.16);
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
+
 if "url_input" not in st.session_state:
   st.session_state.url_input = ""
 if "url_history" not in st.session_state:
@@ -334,13 +376,17 @@ def extract_iv(img):
 
 def render_num_grid(label, state_key, gen_num):
   cur = st.session_state[state_key]
-  cur_txt = str(cur) if cur is not None else "未選択"
-  st.markdown(f"**{label}**（`{cur_txt}`）")
+  cur_txt = str(cur) if cur is not None else "-"
+  st.markdown(
+      f'<div class="iv-row-label"><span>{label}</span><span'
+      f' class="iv-cur-badge">{cur_txt}</span></div>',
+      unsafe_allow_html=True,
+  )
   for row_start in (0, 8):
     cols = st.columns(8)
     for idx, n in enumerate(range(row_start, row_start + 8)):
       with cols[idx]:
-        btn_label = f"●{n}" if cur == n else str(n)
+        btn_label = f"[{n}]" if cur == n else str(n)
         st.button(
             btn_label,
             key=f"{state_key}_btn_{n}_{gen_num}",
@@ -350,9 +396,9 @@ def render_num_grid(label, state_key, gen_num):
         )
 
 
-st.title("個体値一括チェッカー")
+st.markdown("#### 個体値一括チェッカー")
 
-c1, c2 = st.columns([5, 1])
+c1, c2 = st.columns([6, 1])
 with c1:
   url = st.text_input(
       "URL",
@@ -391,7 +437,7 @@ files = st.file_uploader(
 a_val = st.session_state.iv_atk if st.session_state.iv_atk is not None else "?"
 d_val = st.session_state.iv_def if st.session_state.iv_def is not None else "?"
 h_val = st.session_state.iv_hp if st.session_state.iv_hp is not None else "?"
-st.markdown(f"### 個体値タップ選択：`{a_val} / {d_val} / {h_val}`")
+st.markdown(f"**選択中：{a_val} / {d_val} / {h_val}**")
 
 render_num_grid("こうげき", "iv_atk", gen)
 render_num_grid("ぼうぎょ", "iv_def", gen)
@@ -409,14 +455,12 @@ has_any_iv_touch = (
 )
 
 if files or has_any_iv_touch:
-  st.write("")
   st.button(
-      "🧹 画像・個体値選択を一括クリア",
+      "🧹 クリア",
       on_click=reset_inputs,
       use_container_width=True,
   )
 
-st.write("")
 st.write("")
 
 if st.button("一括判定する", type="primary", use_container_width=True):
