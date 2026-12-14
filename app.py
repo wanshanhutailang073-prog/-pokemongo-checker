@@ -21,10 +21,13 @@ if "last_url" not in st.session_state:
   st.session_state.last_url = ""
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
+if "bar_ivs" not in st.session_state:
+  st.session_state.bar_ivs = []
 
 
 def reset_inputs():
   st.session_state.input_gen += 1
+  st.session_state.bar_ivs = []
 
 
 def on_url_change():
@@ -355,19 +358,35 @@ files = st.file_uploader(
     key=f"files_{gen}",
 )
 
-if files or st.session_state.get(f"raw_ivs_{gen}", "").strip():
+st.markdown("**バーで個体値を選ぶ（0〜15）**")
+bar_atk = st.slider(
+    "攻撃", min_value=0, max_value=15, value=0, key=f"bar_atk_{gen}"
+)
+bar_def = st.slider(
+    "防御", min_value=0, max_value=15, value=15, key=f"bar_def_{gen}"
+)
+bar_hp = st.slider(
+    "HP", min_value=0, max_value=15, value=15, key=f"bar_hp_{gen}"
+)
+
+if st.button("➕ この個体値を判定リストに追加", use_container_width=True):
+  st.session_state.bar_ivs.append((bar_atk, bar_def, bar_hp))
+
+if st.session_state.bar_ivs:
+  st.caption(
+      "追加中の個体値："
+      + "、 ".join(
+          f"{a}/{d}/{h}" for a, d, h in st.session_state.bar_ivs
+      )
+  )
+
+if files or st.session_state.bar_ivs:
+  st.write("")
   st.button(
-      "🧹 画像・手書き入力を一括クリア",
+      "🧹 画像・追加した個体値を一括クリア",
       on_click=reset_inputs,
       use_container_width=True,
   )
-
-raw_ivs = st.text_area(
-    "手打ち入力（改行区切り）",
-    height=70,
-    placeholder="0 5 3\n9 8 14",
-    key=f"raw_ivs_{gen}",
-)
 
 st.write("")
 st.write("")
@@ -375,16 +394,14 @@ st.write("")
 if st.button("一括判定する", type="primary", use_container_width=True):
   if not url.startswith("http"):
     st.error("URLを入力してください。")
-  elif not files and not raw_ivs.strip():
-    st.error("画像か個体値を入力してください。")
+  elif not files and not st.session_state.bar_ivs:
+    st.error("画像か、バーで追加した個体値を入力してください。")
   else:
     items = [
         {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
     ]
-    for l in raw_ivs.splitlines():
-      ns = list(map(int, re.findall(r"\d+", l)))
-      if len(ns) >= 3:
-        items.append({"src": "手入力", "iv": tuple(ns[:3])})
+    for iv_tuple in st.session_state.bar_ivs:
+      items.append({"src": "バー選択", "iv": iv_tuple})
     with st.spinner("解析中..."):
       try:
         ua = (
