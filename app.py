@@ -21,13 +21,31 @@ if "last_url" not in st.session_state:
   st.session_state.last_url = ""
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
-if "bar_ivs" not in st.session_state:
-  st.session_state.bar_ivs = []
+if "iv_atk" not in st.session_state:
+  st.session_state.iv_atk = 0
+if "iv_def" not in st.session_state:
+  st.session_state.iv_def = 15
+if "iv_hp" not in st.session_state:
+  st.session_state.iv_hp = 15
+if "use_bar" not in st.session_state:
+  st.session_state.use_bar = False
 
 
 def reset_inputs():
   st.session_state.input_gen += 1
-  st.session_state.bar_ivs = []
+  st.session_state.iv_atk = 0
+  st.session_state.iv_def = 15
+  st.session_state.iv_hp = 15
+  st.session_state.use_bar = False
+
+
+def step_iv(key, delta):
+  st.session_state[key] = max(0, min(15, st.session_state[key] + delta))
+  st.session_state.use_bar = True
+
+
+def mark_bar_used():
+  st.session_state.use_bar = True
 
 
 def on_url_change():
@@ -320,6 +338,37 @@ def extract_iv(img):
   return tuple(ivs)
 
 
+def iv_bar_row(label, state_key, gen_num):
+  st.caption(f"{label}：{st.session_state[state_key]}")
+  col_m, col_s, col_p = st.columns([1.2, 7.6, 1.2])
+  with col_m:
+    st.button(
+        "−",
+        key=f"{state_key}_minus_{gen_num}",
+        on_click=step_iv,
+        args=(state_key, -1),
+        use_container_width=True,
+    )
+  with col_s:
+    val = st.slider(
+        label,
+        min_value=0,
+        max_value=15,
+        key=state_key,
+        on_change=mark_bar_used,
+        label_visibility="collapsed",
+    )
+  with col_p:
+    st.button(
+        "＋",
+        key=f"{state_key}_plus_{gen_num}",
+        on_click=step_iv,
+        args=(state_key, 1),
+        use_container_width=True,
+    )
+  return val
+
+
 st.title("個体値一括チェッカー")
 
 c1, c2 = st.columns([5, 1])
@@ -358,32 +407,18 @@ files = st.file_uploader(
     key=f"files_{gen}",
 )
 
-st.markdown("**バーで個体値を選ぶ（0〜15）**")
-bar_atk = st.slider(
-    "攻撃", min_value=0, max_value=15, value=0, key=f"bar_atk_{gen}"
+st.markdown(
+    f"**個体値バー**：`{st.session_state.iv_atk} / {st.session_state.iv_def} /"
+    f" {st.session_state.iv_hp}`"
 )
-bar_def = st.slider(
-    "防御", min_value=0, max_value=15, value=15, key=f"bar_def_{gen}"
-)
-bar_hp = st.slider(
-    "HP", min_value=0, max_value=15, value=15, key=f"bar_hp_{gen}"
-)
+b_atk = iv_bar_row("攻撃", "iv_atk", gen)
+b_def = iv_bar_row("防御", "iv_def", gen)
+b_hp = iv_bar_row("HP", "iv_hp", gen)
 
-if st.button("➕ この個体値を判定リストに追加", use_container_width=True):
-  st.session_state.bar_ivs.append((bar_atk, bar_def, bar_hp))
-
-if st.session_state.bar_ivs:
-  st.caption(
-      "追加中の個体値："
-      + "、 ".join(
-          f"{a}/{d}/{h}" for a, d, h in st.session_state.bar_ivs
-      )
-  )
-
-if files or st.session_state.bar_ivs:
+if files or st.session_state.use_bar:
   st.write("")
   st.button(
-      "🧹 画像・追加した個体値を一括クリア",
+      "🧹 画像・バー入力を一括クリア",
       on_click=reset_inputs,
       use_container_width=True,
   )
@@ -394,14 +429,14 @@ st.write("")
 if st.button("一括判定する", type="primary", use_container_width=True):
   if not url.startswith("http"):
     st.error("URLを入力してください。")
-  elif not files and not st.session_state.bar_ivs:
-    st.error("画像か、バーで追加した個体値を入力してください。")
+  elif not files and not st.session_state.use_bar:
+    st.error("画像を入れるか、バーで個体値を合わせてください。")
   else:
     items = [
         {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
     ]
-    for iv_tuple in st.session_state.bar_ivs:
-      items.append({"src": "バー選択", "iv": iv_tuple})
+    if st.session_state.use_bar:
+      items.append({"src": "バー", "iv": (b_atk, b_def, b_hp)})
     with st.spinner("解析中..."):
       try:
         ua = (
