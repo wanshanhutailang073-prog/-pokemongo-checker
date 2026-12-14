@@ -1,6 +1,6 @@
 import math
 import re
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 import numpy as np
@@ -94,51 +94,6 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
           )
       ),
   )
-
-
-def calc_max_pl_and_cp(ba, bd, bh, ia, id_, ih, cap, max_pl=50.0):
-  if not cap:
-    return max_pl, calc_cp(ba, bd, bh, ia, id_, ih, max_pl)
-  best_pl = 1.0
-  best_cp = calc_cp(ba, bd, bh, ia, id_, ih, 1.0)
-  pl = 1.0
-  while pl <= max_pl + 1e-9:
-    cp = calc_cp(ba, bd, bh, ia, id_, ih, pl)
-    if cp <= cap:
-      best_pl = pl
-      best_cp = cp
-    else:
-      break
-    pl = round(pl + 0.5, 1)
-  return best_pl, best_cp
-
-
-def calc_scp(ba, bd, bh, ia, id_, ih, pl):
-  cpm = get_cpm(pl)
-  atk = (ba + ia) * cpm
-  dfn = (bd + id_) * cpm
-  hp = math.floor((bh + ih) * cpm)
-  return atk * dfn * hp
-
-
-@st.cache_data(ttl=86400)
-def build_all_iv_ranks(post_st, cap, max_pl):
-  if not post_st:
-    return {}
-  ba, bd, bh = post_st
-  scored = []
-  for ia in range(16):
-    for id_ in range(16):
-      for ih in range(16):
-        pl, cp = calc_max_pl_and_cp(ba, bd, bh, ia, id_, ih, cap, max_pl)
-        scp = calc_scp(ba, bd, bh, ia, id_, ih, pl)
-        scored.append(((ia, id_, ih), scp, pl, cp))
-  scored.sort(key=lambda x: x[1], reverse=True)
-  total = len(scored)
-  return {
-      iv_k: (idx, total, pl, cp)
-      for idx, (iv_k, _, pl, cp) in enumerate(scored, start=1)
-  }
 
 
 def parse_pl(pl_val):
@@ -287,6 +242,47 @@ def parse_rank_table(soup):
   return rmap
 
 
+@st.cache_data(ttl=3600)
+def query_9db_single_iv(base_url, ia, id_, ih):
+  """9db.jp に atk/def/hp を渡して個別の正確な順位・PL・CPを取得する"""
+  parsed = urlparse(base_url)
+  qs = parse_qs(parsed.query, keep_blank_values=True)
+  qs["atk"] = [str(ia)]
+  qs["def"] = [str(id_)]
+  qs["hp"] = [str(ih)]
+  new_query = urlencode(qs, doseq=True)
+  target_url = urlunparse(parsed._replace(query=new_query))
+
+  ua = (
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+      " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
+      " Safari/604.1"
+  )
+  soup = BeautifulSoup(
+      requests.get(target_url, headers={"User-Agent": ua}, timeout=15).content,
+      "html.parser",
+  )
+
+  # 検索結果のミニ表（例: 4/9/9 | PL27 CP1500 | 1498 | 105位/3603通り）を探す
+  iv_str = f"{ia}/{id_}/{ih}"
+  for tr in soup.find_all("tr"):
+    tds = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
+    if len(tds) >= 4 and tds[0].replace(" ", "") == iv_str:
+      # tds[1]: "PL27 CP1500", tds[3]: "105位/3603通り" や "条件外"
+      m_pl = re.search(r"PL\s*(\d+(?:\.\d+)?)", tds[1])
+      m_cp = re.search(r"CP\s*(\d+)", tds[1])
+      pl_val = float(m_pl.group(1)) if m_pl else None
+      cp_str = f"CP{m_cp.group(1)}" if m_cp else tds[1]
+      rank_str = tds[3]
+      return {
+          "rank_disp": rank_str,
+          "pl": pl_val,
+          "cp": cp_str,
+          "in_cond": "位" in rank_str,
+      }
+  return None
+
+
 def extract_iv(img):
   arr = np.array(img.convert("RGB"))
   h, w = arr.shape[:2]
@@ -397,27 +393,21 @@ if st.button("一括判定する", type="primary", use_container_width=True):
 
         post_st, pre_n, pre_st = find_stats(raw_n)
         rmap = parse_rank_table(soup)
-        all_ranks = build_all_iv_ranks(post_st, cap, max_pl)
+        is_9db = "9db.jp" in url
 
-        if not rmap and not post_st:
+        if not rmap and not is_9db and not post_st:
           st.warning("表が読み取れませんでした。")
         else:
           st.subheader(f"🔍 {p_name}")
           if cond:
             st.caption(f"条件：{cond}")
 
-          if cap and pre_st:
+          if cap and pre_st and rmap:
             cps = []
-            if rmap:
-              for iv_k, v in rmap.items():
-                pl_num = parse_pl(v["pl"])
-                if pl_num is not None:
-                  cps.append(calc_cp(*pre_st, *iv_k, pl_num))
-            elif all_ranks:
-              for iv_k in [(0, 15, 15), (15, 15, 15), (4, 9, 9)]:
-                if iv_k in all_ranks:
-                  _, _, b_pl, _ = all_ranks[iv_k]
-                  cps.append(calc_cp(*pre_st, *iv_k, b_pl))
+            for iv_k, v in rmap.items():
+              pl_num = parse_pl(v["pl"])
+              if pl_num is not None:
+                cps.append(calc_cp(*pre_st, *iv_k, pl_num))
             if cps:
               st.warning(
                   f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
@@ -439,20 +429,30 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               continue
 
             ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
+            pl_num = None
+            after_cp = "-"
+            rank_disp = "-"
+
             if iv in rmap:
               inf = rmap[iv]
               pl_num = parse_pl(inf["pl"])
-              after_cp = str(inf["cp"])
+              after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
               rank_disp = f"{inf['r']}位"
-            elif iv in all_ranks:
-              scp_rank, total_cnt, pl_num, after_cp_val = all_ranks[iv]
-              after_cp = f"CP{after_cp_val} (PL{pl_num:g})"
-              rank_disp = f"{scp_rank}位(全{total_cnt}通り)"
+            elif is_9db:
+              res_9db = query_9db_single_iv(url, *iv)
+              if res_9db:
+                pl_num = res_9db["pl"]
+                after_cp = (
+                    f"{res_9db['cp']} (PL{pl_num:g})"
+                    if pl_num is not None
+                    else res_9db["cp"]
+                )
+                rank_disp = res_9db["rank_disp"]
             else:
               rows.append({
                   "元": it["src"],
                   "個体値": ivs,
-                  "順位": "-",
+                  "順位": "圏外",
                   "進化前上限": "-",
                   "進化後CP": "-",
               })
