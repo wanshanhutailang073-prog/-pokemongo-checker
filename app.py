@@ -19,6 +19,8 @@ if "input_gen" not in st.session_state:
   st.session_state.input_gen = 0
 if "last_url" not in st.session_state:
   st.session_state.last_url = ""
+if "history_picker" not in st.session_state:
+  st.session_state.history_picker = ""
 
 
 def reset_inputs():
@@ -38,10 +40,13 @@ def clear_url():
   reset_inputs()
 
 
-def select_url_and_reset(target_url):
-  st.session_state.url_input = target_url
-  st.session_state.last_url = target_url
-  reset_inputs()
+def on_history_pick():
+  picked = st.session_state.get("history_picker", "")
+  if picked and picked != st.session_state.url_input:
+    st.session_state.url_input = picked
+    st.session_state.last_url = picked
+    reset_inputs()
+  st.session_state.history_picker = ""
 
 
 def add_url_history(u, label):
@@ -327,19 +332,20 @@ with c2:
   st.button("✕", on_click=clear_url, use_container_width=True)
 
 if st.session_state.url_history:
-  hist_map = {item["url"]: item["label"] for item in st.session_state.url_history}
+  hist_map = {
+      item["url"]: item["label"] for item in st.session_state.url_history
+  }
   hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
-  picked_url = st.selectbox(
+  st.selectbox(
       "🕒 使ったURLの履歴",
       options=hist_urls,
+      key="history_picker",
+      on_change=on_history_pick,
       format_func=lambda u: (
           "履歴からポケモンを選ぶ..." if u == "" else hist_map.get(u, u)
       ),
       label_visibility="collapsed",
   )
-  if picked_url and picked_url != st.session_state.url_input:
-    select_url_and_reset(picked_url)
-    st.rerun()
 
 gen = st.session_state.input_gen
 files = st.file_uploader(
@@ -372,7 +378,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
   elif not files and not raw_ivs.strip():
     st.error("画像か個体値を入力してください。")
   else:
-    items = [{"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])]
+    items = [
+        {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
+    ]
     for l in raw_ivs.splitlines():
       ns = list(map(int, re.findall(r"\d+", l)))
       if len(ns) >= 3:
