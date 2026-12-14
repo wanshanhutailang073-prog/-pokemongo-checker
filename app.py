@@ -121,6 +121,36 @@ def calc_max_pl_and_cp(ba, bd, bh, ia, id_, ih, cap, max_pl=50.0):
   return best_pl, best_cp
 
 
+def calc_scp(ba, bd, bh, ia, id_, ih, pl):
+  """簡易SCP（攻撃実数値 * 防御実数値 * HP実数値）"""
+  cpm = get_cpm(pl)
+  atk = (ba + ia) * cpm
+  dfn = (bd + id_) * cpm
+  hp = math.floor((bh + ih) * cpm)
+  return atk * dfn * hp
+
+
+@st.cache_data(ttl=86400)
+def build_all_iv_ranks(post_st, cap, max_pl):
+  """全4,096通りの個体値のSCP順位表を返す: { (atk, def, hp): (rank, total, pl, cp) }"""
+  if not post_st:
+    return {}
+  ba, bd, bh = post_st
+  scored = []
+  for ia in range(16):
+    for id_ in range(16):
+      for ih in range(16):
+        pl, cp = calc_max_pl_and_cp(ba, bd, bh, ia, id_, ih, cap, max_pl)
+        scp = calc_scp(ba, bd, bh, ia, id_, ih, pl)
+        scored.append(((ia, id_, ih), scp, pl, cp))
+  scored.sort(key=lambda x: x[1], reverse=True)
+  total = len(scored)
+  rank_map = {}
+  for idx, (iv_k, _, pl, cp) in enumerate(scored, start=1):
+    rank_map[iv_k] = (idx, total, pl, cp)
+  return rank_map
+
+
 def parse_pl(pl_val):
   m = re.search(r"\d+(?:\.\d+)?", str(pl_val))
   return float(m.group()) if m else None
@@ -201,7 +231,6 @@ def find_stats(jp_name):
 
 def extract_info(soup, url):
   name, cond = "", ""
-  # h1 / h2 / title からポケモン名抽出（みんポケ・9db両対応）
   candidates = []
   for tag in [soup.find("h1"), soup.find("h2"), soup.title]:
     if tag:
@@ -223,7 +252,6 @@ def extract_info(soup, url):
     if sel and sel.find("option", selected=True):
       name = sel.find("option", selected=True).get_text(strip=True)
 
-  # 条件文の抽出（9dbの【与ダメ条件】【被ダメ条件】やみんポケのh3対応）
   full_text = soup.get_text("\n", strip=True)
   m_cond = re.search(r"(【(?:与ダメ|被ダメ)条件】[^\n]+)", full_text)
   if m_cond:
@@ -257,11 +285,9 @@ def parse_rank_table(soup):
     tds = [td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
     if len(tds) < 6:
       continue
-    # 順位(数値 or '1位'), 攻撃(0-15), 防御(0-15), HP(0-15) の並びを判定
     r_num = parse_int(tds[0])
     if r_num is None or r_num <= 0:
       continue
-    # 順位セルに余計な長い文字が混ざっていないかチェック（'1' や '1位' のみ許可）
     if not re.fullmatch(r"\d+\s*位?", tds[0]):
       continue
     if not (tds[1].isdigit() and tds[2].isdigit() and tds[3].isdigit()):
@@ -320,7 +346,6 @@ with c1:
 with c2:
   st.button("✕", on_click=clear_url, use_container_width=True)
 
-# 使ったURLの履歴（ポケモン名で表示）
 if st.session_state.url_history:
   hist_map = {item["url"]: item["label"] for item in st.session_state.url_history}
   hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
@@ -388,12 +413,12 @@ if st.button("一括判定する", type="primary", use_container_width=True):
         )
         raw_n, p_name, cond, cap, max_pl = extract_info(soup, url)
 
-        # ポケモン名付きで履歴に保存
         add_url_history(url, p_name)
         st.session_state.last_url = url.strip()
 
         post_st, pre_n, pre_st = find_stats(raw_n)
         rmap = parse_rank_table(soup)
+        all_ranks = build_all_iv_ranks(post_st, cap, max_pl)
 
         if not rmap and not post_st:
           st.warning("表が読み取れませんでした。")
@@ -401,8 +426,11 @@ if st.button("一括判定する", type="primary", use_container_width=True):
           st.subheader(f"🔍 {p_name}")
           if cond:
             st.caption(f"条件：{cond}")
+            if "damage" in url or "与ダメ" in cond or "被ダメ" in cond:
+              st.caption(
+                  "※与ダメ/被ダメ条件付きの順位は9db側の絞り込み対象外となる場合があり、順位は全個体値SCP基準の参考値になります。"
+              )
 
-          # 進化前CP上限の目安警告（表データがあれば表から、なければ主要個体値から計算）
           if cap and pre_st:
             cps = []
             if rmap:
@@ -410,10 +438,11 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 pl_num = parse_pl(v["pl"])
                 if pl_num is not None:
                   cps.append(calc_cp(*pre_st, *iv_k, pl_num))
-            elif post_st:
+            elif all_ranks:
               for iv_k in [(0, 15, 15), (15, 15, 15), (4, 9, 9)]:
-                b_pl, _ = calc_max_pl_and_cp(*post_st, *iv_k, cap, max_pl)
-                cps.append(calc_cp(*pre_st, *iv_k, b_pl))
+                if iv_k in all_ranks:
+                  _, _, b_pl, _ = all_ranks[iv_k]
+                  cps.append(calc_cp(*pre_st, *iv_k, b_pl))
             if cps:
               st.warning(
                   f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
@@ -447,15 +476,12 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               after_cp = str(inf["cp"])
               rank_disp = f"{rn}位"
               in_table = True
-            elif post_st:
-              # HTML表の1ページ目に載っていない場合でも、種族値からPLとCPを補完計算
-              pl_num, after_cp_val = calc_max_pl_and_cp(
-                  *post_st, *iv, cap, max_pl
-              )
-              rn = 999999
+            elif iv in all_ranks:
+              scp_rank, total_cnt, pl_num, after_cp_val = all_ranks[iv]
+              rn = scp_rank
               after_cp = f"CP{after_cp_val} (PL{pl_num:g})"
-              rank_disp = "表外(101位以下等)"
-              in_table = False
+              rank_disp = f"{scp_rank}位/{total_cnt}(SCP)"
+              in_table = True
             else:
               rows.append({
                   "判定": "❌圏外",
@@ -468,9 +494,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               })
               continue
 
-            # 進化前CP上限の文字列作成
             if pre_st and pl_num is not None:
-              # 進化後にcapを超える最小の進化前CPを計算
               if cap and post_st:
                 over_pl = None
                 p_scan = 1.0
@@ -513,7 +537,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               judge = "👑更新" if rn < pr else "✅合格"
             else:
               cp_s = "-"
-              judge = "ℹ️表外"
+              judge = "❌圏外"
 
             rows.append({
                 "判定": judge,
