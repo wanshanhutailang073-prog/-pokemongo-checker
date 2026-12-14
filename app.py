@@ -10,14 +10,56 @@ import requests
 import streamlit as st
 
 st.set_page_config(page_title="みんポケ一括チェッカー", layout="centered")
+
 if "best_records" not in st.session_state:
   st.session_state.best_records = {}
 if "url_input" not in st.session_state:
   st.session_state.url_input = ""
+if "url_history" not in st.session_state:
+  # [{"url": "https://...", "label": "マリルリ（スーパー）"}, ...]
+  st.session_state.url_history = []
+if "input_gen" not in st.session_state:
+  st.session_state.input_gen = 0
+if "last_url" not in st.session_state:
+  st.session_state.last_url = ""
+
+
+def reset_inputs():
+  """スクショ画像と手書き入力を一括クリア"""
+  st.session_state.input_gen += 1
+
+
+def on_url_change():
+  """URL入力欄が変更されたら画像と手書き入力もクリア"""
+  new_url = st.session_state.url_input.strip()
+  if new_url != st.session_state.last_url:
+    st.session_state.last_url = new_url
+    reset_inputs()
 
 
 def clear_url():
+  """URL欄の✕ボタン：URL・画像・手書き入力をすべてクリア"""
   st.session_state.url_input = ""
+  st.session_state.last_url = ""
+  reset_inputs()
+
+
+def select_url_and_reset(target_url):
+  """履歴や保存リストからURLをセットし、画像と手書き入力をクリア"""
+  st.session_state.url_input = target_url
+  st.session_state.last_url = target_url
+  reset_inputs()
+
+
+def add_url_history(u, label):
+  """使ったURLとポケモン名を履歴の先頭に追加（重複は最新に更新）"""
+  u = u.strip()
+  if not u.startswith("http"):
+    return
+  disp = label.strip() if label and label.strip() else u
+  hist = [x for x in st.session_state.url_history if x["url"] != u]
+  hist.insert(0, {"url": u, "label": disp})
+  st.session_state.url_history = hist[:25]
 
 
 CPM = {
@@ -196,16 +238,32 @@ def extract_iv(img):
 
 
 st.title("みんポケ一括個体値チェッカー")
+
 c1, c2 = st.columns([5, 1])
 with c1:
   url = st.text_input(
       "URL",
       key="url_input",
+      on_change=on_url_change,
       placeholder="みんポケのURLを貼り付け",
       label_visibility="collapsed",
   )
 with c2:
   st.button("✕", on_click=clear_url, use_container_width=True)
+
+# 使ったURLの履歴（ポケモン名で表示）
+if st.session_state.url_history:
+  hist_map = {item["url"]: item["label"] for item in st.session_state.url_history}
+  hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
+  picked_url = st.selectbox(
+      "🕒 使ったURLの履歴",
+      options=hist_urls,
+      format_func=lambda u: "履歴からポケモンを選ぶ..." if u == "" else hist_map.get(u, u),
+      label_visibility="collapsed",
+  )
+  if picked_url and picked_url != st.session_state.url_input:
+    select_url_and_reset(picked_url)
+    st.rerun()
 
 if url.startswith("http") and url in st.session_state.best_records:
   rec = st.session_state.best_records[url]
@@ -214,14 +272,26 @@ if url.startswith("http") and url in st.session_state.best_records:
       f" / CP {rec['cp']}）"
   )
 
+gen = st.session_state.input_gen
 files = st.file_uploader(
     "スクショ画像（複数OK）",
     type=["png", "jpg", "jpeg"],
     accept_multiple_files=True,
+    key=f"files_{gen}",
 )
 raw_ivs = st.text_area(
-    "手打ち入力（改行区切り）", height=70, placeholder="0 5 3\n9 8 14"
+    "手打ち入力（改行区切り）",
+    height=70,
+    placeholder="0 5 3\n9 8 14",
+    key=f"raw_ivs_{gen}",
 )
+
+if files or raw_ivs.strip():
+  st.button(
+      "🧹 画像・手書き入力を一括クリア",
+      on_click=reset_inputs,
+      use_container_width=True,
+  )
 
 if st.button("一括判定する", type="primary", use_container_width=True):
   if not url.startswith("http"):
@@ -246,6 +316,11 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             "html.parser",
         )
         raw_n, p_name, cond, cap = extract_info(soup, url)
+
+        # ポケモン名付きで履歴に保存
+        add_url_history(url, p_name)
+        st.session_state.last_url = url.strip()
+
         pre_n, pre_st = find_base(raw_n)
         rmap = {}
         for tr in soup.find_all("tr"):
@@ -352,12 +427,14 @@ up_csv = st.file_uploader("📤 CSV復元", type=["csv"])
 if up_csv and st.button("復元する", use_container_width=True):
   for _, r in pd.read_csv(up_csv).iterrows():
     u, rn = str(r["url"]), int(r["rank"])
+    nm = str(r["name"])
+    add_url_history(u, nm)
     if (
         u not in st.session_state.best_records
         or rn < st.session_state.best_records[u]["rank"]
     ):
       st.session_state.best_records[u] = {
-          "name": str(r["name"]),
+          "name": nm,
           "condition": str(r.get("condition", "")),
           "rank": rn,
           "iv": str(r["iv"]),
@@ -400,7 +477,7 @@ if st.session_state.best_records:
   with b1:
     st.button(
         "📋 URLセット",
-        on_click=lambda: st.session_state.update(url_input=opts[sel]),
+        on_click=lambda: select_url_and_reset(opts[sel]),
         use_container_width=True,
     )
   with b2:
