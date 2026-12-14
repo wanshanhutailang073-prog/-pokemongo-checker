@@ -8,45 +8,18 @@ import pandas as pd
 from PIL import Image
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
 st.set_page_config(page_title="個体値一括チェッカー", layout="centered")
 
-# スマホで縦に長くなりすぎないよう、ボタン・余白をコンパクトにするCSS
 st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.2rem;
-        padding-bottom: 2rem;
-        padding-left: 0.7rem;
-        padding-right: 0.7rem;
-    }
-    div[data-testid="stHorizontalBlock"] {
-        gap: 3px !important;
-    }
-    div[data-testid="stButton"] > button {
-        padding: 0.18rem 0.05rem !important;
-        min-height: 1.95rem !important;
-        height: 1.95rem !important;
-        font-size: 0.78rem !important;
-        font-weight: 600 !important;
-        border-radius: 6px !important;
-        border: 1px solid rgba(128, 128, 128, 0.35) !important;
-    }
-    .iv-row-label {
-        font-size: 0.82rem;
-        font-weight: 700;
-        margin-top: 0.35rem;
-        margin-bottom: 0.1rem;
-        display: flex;
-        justify-content: space-between;
-        align-items: center;
-    }
-    .iv-cur-badge {
-        font-size: 0.78rem;
-        padding: 0.05rem 0.45rem;
-        border-radius: 999px;
-        background: rgba(255, 75, 75, 0.16);
+        padding-top: 1.0rem;
+        padding-bottom: 2.0rem;
+        padding-left: 0.65rem;
+        padding-right: 0.65rem;
     }
     </style>
     """,
@@ -63,12 +36,24 @@ if "last_url" not in st.session_state:
   st.session_state.last_url = ""
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
-if "iv_atk" not in st.session_state:
-  st.session_state.iv_atk = None
-if "iv_def" not in st.session_state:
-  st.session_state.iv_def = None
-if "iv_hp" not in st.session_state:
-  st.session_state.iv_hp = None
+
+# クエリパラメータから選択中の個体値を同期
+qp = st.query_params
+for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
+  if sk not in st.session_state:
+    if k in qp and qp[k].isdigit() and 0 <= int(qp[k]) <= 15:
+      st.session_state[sk] = int(qp[k])
+    else:
+      st.session_state[sk] = None
+
+
+def sync_qp_from_state():
+  for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
+    v = st.session_state.get(sk)
+    if v is not None:
+      st.query_params[k] = str(v)
+    elif k in st.query_params:
+      del st.query_params[k]
 
 
 def reset_inputs():
@@ -76,13 +61,9 @@ def reset_inputs():
   st.session_state.iv_atk = None
   st.session_state.iv_def = None
   st.session_state.iv_hp = None
-
-
-def pick_iv_num(state_key, num):
-  if st.session_state[state_key] == num:
-    st.session_state[state_key] = None
-  else:
-    st.session_state[state_key] = num
+  for k in ("atk", "def", "hp"):
+    if k in st.query_params:
+      del st.query_params[k]
 
 
 def on_url_change():
@@ -374,26 +355,117 @@ def extract_iv(img):
   return tuple(ivs)
 
 
-def render_num_grid(label, state_key, gen_num):
-  cur = st.session_state[state_key]
-  cur_txt = str(cur) if cur is not None else "-"
-  st.markdown(
-      f'<div class="iv-row-label"><span>{label}</span><span'
-      f' class="iv-cur-badge">{cur_txt}</span></div>',
-      unsafe_allow_html=True,
-  )
-  for row_start in (0, 8):
-    cols = st.columns(8)
-    for idx, n in enumerate(range(row_start, row_start + 8)):
-      with cols[idx]:
-        btn_label = f"[{n}]" if cur == n else str(n)
-        st.button(
-            btn_label,
-            key=f"{state_key}_btn_{n}_{gen_num}",
-            on_click=pick_iv_num,
-            args=(state_key, n),
-            use_container_width=True,
-        )
+def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
+  atk_js = "null" if atk_v is None else str(atk_v)
+  def_js = "null" if def_v is None else str(def_v)
+  hp_js = "null" if hp_v is None else str(hp_v)
+
+  html = f"""
+  <div id="iv-picker-{gen_num}" style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: inherit;">
+    <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">
+      選択中：<span id="iv-summary">
+        {(str(atk_v) if atk_v is not None else "?")} /
+        {(str(def_v) if def_v is not None else "?")} /
+        {(str(hp_v) if hp_v is not None else "?")}
+      </span>
+    </div>
+    <div id="rows-container"></div>
+  </div>
+
+  <script>
+  (function() {{
+    const state = {{
+      atk: {atk_js},
+      def: {def_js},
+      hp: {hp_js}
+    }};
+    const rowsDef = [
+      {{ key: "atk", label: "こうげき" }},
+      {{ key: "def", label: "ぼうぎょ" }},
+      {{ key: "hp",  label: "HP" }}
+    ];
+
+    const container = document.getElementById("rows-container");
+    const summary = document.getElementById("iv-summary");
+
+    function updateUrlParams() {{
+      try {{
+        const url = new URL(window.parent.location.href);
+        ["atk", "def", "hp"].forEach(k => {{
+          if (state[k] !== null && state[k] !== undefined) {{
+            url.searchParams.set(k, String(state[k]));
+          }} else {{
+            url.searchParams.delete(k);
+          }}
+        }});
+        window.parent.history.replaceState({{}}, "", url.toString());
+      }} catch (e) {{}}
+    }}
+
+    function render() {{
+      summary.textContent =
+        (state.atk !== null ? state.atk : "?") + " / " +
+        (state.def !== null ? state.def : "?") + " / " +
+        (state.hp  !== null ? state.hp  : "?");
+
+      container.innerHTML = "";
+      rowsDef.forEach(r => {{
+        const rowWrap = document.createElement("div");
+        rowWrap.style.marginBottom = "8px";
+
+        const lbl = document.createElement("div");
+        lbl.textContent = r.label;
+        lbl.style.fontSize = "12px";
+        lbl.style.fontWeight = "600";
+        lbl.style.marginBottom = "4px";
+        lbl.style.opacity = "0.9";
+        rowWrap.appendChild(lbl);
+
+        const strip = document.createElement("div");
+        strip.style.display = "flex";
+        strip.style.gap = "3px";
+        strip.style.overflowX = "auto";
+        strip.style.paddingBottom = "2px";
+        strip.style.alignItems = "center";
+
+        for (let n = 0; n <= 15; n++) {{
+          const selected = (state[r.key] === n);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = String(n);
+          btn.style.flex = "1 1 0";
+          btn.style.minWidth = "19px";
+          btn.style.height = "22px";
+          btn.style.borderRadius = "999px";
+          btn.style.border = selected ? "1.5px solid #c94a4a" : "1px solid rgba(150,150,150,0.4)";
+          btn.style.background = selected ? "#e56b6f" : "rgba(229,107,111,0.28)";
+          btn.style.color = selected ? "#ffffff" : "inherit";
+          btn.style.fontSize = "11px";
+          btn.style.fontWeight = selected ? "800" : "600";
+          btn.style.padding = "0";
+          btn.style.cursor = "pointer";
+          btn.style.lineHeight = "20px";
+          btn.style.textAlign = "center";
+
+          btn.addEventListener("click", () => {{
+            state[r.key] = (state[r.key] === n) ? null : n;
+            updateUrlParams();
+            render();
+          }});
+
+          strip.appendChild(btn);
+        }}
+
+        rowWrap.appendChild(strip);
+        container.appendChild(rowWrap);
+      }});
+    }}
+
+    render();
+  }})();
+  </script>
+  """
+  components.html(html, height=165, scrolling=False)
 
 
 st.markdown("#### 個体値一括チェッカー")
@@ -434,24 +506,36 @@ files = st.file_uploader(
     key=f"files_{gen}",
 )
 
-a_val = st.session_state.iv_atk if st.session_state.iv_atk is not None else "?"
-d_val = st.session_state.iv_def if st.session_state.iv_def is not None else "?"
-h_val = st.session_state.iv_hp if st.session_state.iv_hp is not None else "?"
-st.markdown(f"**選択中：{a_val} / {d_val} / {h_val}**")
+render_circle_iv_selector(
+    st.session_state.iv_atk,
+    st.session_state.iv_def,
+    st.session_state.iv_hp,
+    gen,
+)
 
-render_num_grid("こうげき", "iv_atk", gen)
-render_num_grid("ぼうぎょ", "iv_def", gen)
-render_num_grid("HP", "iv_hp", gen)
+# 判定ボタン押下時にクエリパラメータから最新選択を読み取る
+qp_now = st.query_params
+cur_atk = (
+    int(qp_now["atk"])
+    if "atk" in qp_now and qp_now["atk"].isdigit() and 0 <= int(qp_now["atk"]) <= 15
+    else st.session_state.iv_atk
+)
+cur_def = (
+    int(qp_now["def"])
+    if "def" in qp_now and qp_now["def"].isdigit() and 0 <= int(qp_now["def"]) <= 15
+    else st.session_state.iv_def
+)
+cur_hp = (
+    int(qp_now["hp"])
+    if "hp" in qp_now and qp_now["hp"].isdigit() and 0 <= int(qp_now["hp"]) <= 15
+    else st.session_state.iv_hp
+)
 
 has_selected_iv = (
-    st.session_state.iv_atk is not None
-    and st.session_state.iv_def is not None
-    and st.session_state.iv_hp is not None
+    cur_atk is not None and cur_def is not None and cur_hp is not None
 )
 has_any_iv_touch = (
-    st.session_state.iv_atk is not None
-    or st.session_state.iv_def is not None
-    or st.session_state.iv_hp is not None
+    cur_atk is not None or cur_def is not None or cur_hp is not None
 )
 
 if files or has_any_iv_touch:
@@ -464,6 +548,11 @@ if files or has_any_iv_touch:
 st.write("")
 
 if st.button("一括判定する", type="primary", use_container_width=True):
+  st.session_state.iv_atk = cur_atk
+  st.session_state.iv_def = cur_def
+  st.session_state.iv_hp = cur_hp
+  sync_qp_from_state()
+
   if not url.startswith("http"):
     st.error("URLを入力してください。")
   elif not files and not has_selected_iv:
@@ -474,12 +563,8 @@ if st.button("一括判定する", type="primary", use_container_width=True):
     ]
     if has_selected_iv:
       items.append({
-          "src": "タップ選択",
-          "iv": (
-              st.session_state.iv_atk,
-              st.session_state.iv_def,
-              st.session_state.iv_hp,
-          ),
+          "src": "丸数字選択",
+          "iv": (cur_atk, cur_def, cur_hp),
       })
     with st.spinner("解析中..."):
       try:
