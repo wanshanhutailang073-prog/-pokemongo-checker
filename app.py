@@ -16,8 +16,8 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.0rem;
-        padding-bottom: 2.0rem;
+        padding-top: 2.2rem;
+        padding-bottom: 2.2rem;
         padding-left: 0.65rem;
         padding-right: 0.65rem;
     }
@@ -37,7 +37,6 @@ if "last_url" not in st.session_state:
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
 
-# クエリパラメータから選択中の個体値を同期
 qp = st.query_params
 for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
   if sk not in st.session_state:
@@ -361,8 +360,8 @@ def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
   hp_js = "null" if hp_v is None else str(hp_v)
 
   html = f"""
-  <div id="iv-picker-{gen_num}" style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: inherit;">
-    <div style="font-size: 13px; font-weight: 700; margin-bottom: 6px;">
+  <div id="iv-picker-{gen_num}" style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: inherit; padding-bottom: 6px;">
+    <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px;">
       選択中：<span id="iv-summary">
         {(str(atk_v) if atk_v is not None else "?")} /
         {(str(def_v) if def_v is not None else "?")} /
@@ -411,21 +410,20 @@ def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
       container.innerHTML = "";
       rowsDef.forEach(r => {{
         const rowWrap = document.createElement("div");
-        rowWrap.style.marginBottom = "8px";
+        rowWrap.style.marginBottom = "10px";
 
         const lbl = document.createElement("div");
         lbl.textContent = r.label;
         lbl.style.fontSize = "12px";
         lbl.style.fontWeight = "600";
-        lbl.style.marginBottom = "4px";
+        lbl.style.marginBottom = "5px";
         lbl.style.opacity = "0.9";
         rowWrap.appendChild(lbl);
 
         const strip = document.createElement("div");
         strip.style.display = "flex";
         strip.style.gap = "3px";
-        strip.style.overflowX = "auto";
-        strip.style.paddingBottom = "2px";
+        strip.style.padding = "2px 0";
         strip.style.alignItems = "center";
 
         for (let n = 0; n <= 15; n++) {{
@@ -434,7 +432,7 @@ def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
           btn.type = "button";
           btn.textContent = String(n);
           btn.style.flex = "1 1 0";
-          btn.style.minWidth = "19px";
+          btn.style.minWidth = "0";
           btn.style.height = "22px";
           btn.style.borderRadius = "999px";
           btn.style.border = selected ? "1.5px solid #c94a4a" : "1px solid rgba(150,150,150,0.4)";
@@ -465,10 +463,10 @@ def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
   }})();
   </script>
   """
-  components.html(html, height=165, scrolling=False)
+  components.html(html, height=220, scrolling=False)
 
 
-st.markdown("#### 個体値一括チェッカー")
+st.subheader("個体値一括チェッカー")
 
 c1, c2 = st.columns([6, 1])
 with c1:
@@ -513,7 +511,6 @@ render_circle_iv_selector(
     gen,
 )
 
-# 判定ボタン押下時にクエリパラメータから最新選択を読み取る
 qp_now = st.query_params
 cur_atk = (
     int(qp_now["atk"])
