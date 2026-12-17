@@ -1,6 +1,6 @@
 import math
 import re
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 import numpy as np
@@ -9,14 +9,14 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="個体値一括チェッカー", layout="centered")
+st.set_page_config(page_title="個体値順位＆厳選チェッカー", layout="centered")
 
 st.markdown(
     """
     <style>
     .block-container {
         padding-top: 1.4rem;
-        padding-bottom: 2.2rem;
+        padding-bottom: 2.4rem;
         padding-left: 0.6rem;
         padding-right: 0.6rem;
         max-width: 560px;
@@ -32,33 +32,26 @@ st.markdown(
         font-size: 0.92rem;
         margin-bottom: 0.6rem;
     }
-    .circle-row {
-        display: flex;
-        flex-direction: row;
-        flex-wrap: wrap;
-        gap: 6px;
-        align-items: center;
-        margin-top: 4px;
-        margin-bottom: 10px;
+    [data-testid="stHorizontalBlock"] {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        gap: 0.2rem !important;
+        align-items: center !important;
     }
-    .circle-num {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        width: 30px;
-        height: 30px;
-        border-radius: 50%;
-        font-size: 0.85rem;
-        font-weight: 700;
-        border: 1.5px solid #94a3b8;
-        background: #ffffff;
-        color: #1e293b;
-        writing-mode: horizontal-tb;
+    [data-testid="stHorizontalBlock"] > [data-testid="column"] {
+        flex: 1 1 0 !important;
+        min-width: 0 !important;
+        width: auto !important;
     }
-    .circle-num.active {
-        background: #2563eb;
-        border-color: #2563eb;
-        color: #ffffff;
+    div.stButton > button {
+        border-radius: 999px !important;
+        min-height: 2.0rem !important;
+        height: 2.0rem !important;
+        padding: 0 !important;
+        font-size: 0.8rem !important;
+        font-weight: 700 !important;
+        white-space: nowrap !important;
     }
     </style>
     """,
@@ -105,6 +98,11 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
           )
       ),
   )
+
+
+def parse_pl(pl_val):
+  m = re.search(r"\d+(?:\.\d+)?", str(pl_val))
+  return float(m.group()) if m else None
 
 
 def parse_int(val):
@@ -216,153 +214,50 @@ def extract_iv(img):
   return tuple(ivs)
 
 
+def normalize_url(raw_url, lg_code=None, max_pl=None):
+  raw_url = (raw_url or "").strip()
+  if not raw_url:
+    return ""
+  parsed = urlparse(raw_url)
+  qs = parse_qs(parsed.query)
+  if lg_code:
+    qs["lg"] = [str(lg_code)]
+  if max_pl:
+    qs["maxpl"] = [str(max_pl)]
+  new_query = urlencode(qs, doseq=True)
+  return urlunparse(parsed._replace(query=new_query))
+
+
 @st.cache_data(ttl=3600)
-def fetch_9db_top_ranks(poke_name, lg_code, max_pl):
+def fetch_ranks_from_url(target_url, ia, id_, ih):
   ua = (
       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
       " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
       " Safari/604.1"
   )
-  params = {"lg": lg_code, "maxpl": str(max_pl)}
-  search_url = "https://9db.jp/pokego/data/4357?" + urlencode(params)
   try:
-    resp = requests.get(search_url, headers={"User-Agent": ua}, timeout=15)
+    resp = requests.get(target_url, headers={"User-Agent": ua}, timeout=15)
     soup = BeautifulSoup(resp.content, "html.parser")
-  except Exception:
-    return []
+  except Exception as e:
+    return [], None, f"URLの取得に失敗しました: {e}"
 
-  results = []
+  title_text = soup.title.get_text(" ", strip=True) if soup.title else ""
+  rows = []
+  matched = None
+
   for tr in soup.find_all("tr"):
     tds = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
-    if len(tds) >= 6:
+    if len(tds) >= 4:
       r_num = parse_int(tds[0])
-      if (
-          r_num
-          and r_num <= 10
-          and tds[1].isdigit()
-          and tds[2].isdigit()
-          and tds[3].isdigit()
-      ):
-        results.append({
+      if r_num and tds[1].isdigit() and tds[2].isdigit() and tds[3].isdigit():
+        a_v, d_v, h_v = int(tds[1]), int(tds[2]), int(tds[3])
+        pl_v = tds[4] if len(tds) > 4 else "-"
+        cp_v = tds[5] if len(tds) > 5 else "-"
+        item = {
             "順位": f"{r_num}位",
-            "個体値": f"{tds[1]}/{tds[2]}/{tds[3]}",
-            "PL": tds[4],
-            "CP": tds[5],
-        })
-  return results
-
-
-def render_iv_selector(label, state_key, default_val=15):
-  if state_key not in st.session_state:
-    st.session_state[state_key] = default_val
-  cur = st.session_state[state_key]
-
-  st.markdown(f"**{label}：{cur}**")
-  circles_html = "".join(
-      f'<span class="circle-num{" active" if n == cur else ""}">{n}</span>'
-      for n in range(16)
-  )
-  st.markdown(f'<div class="circle-row">{circles_html}</div>', unsafe_allow_html=True)
-
-  selected_val = st.selectbox(
-      f"{label}を選択",
-      options=list(range(16)),
-      index=cur,
-      key=f"{state_key}_select",
-      label_visibility="collapsed",
-  )
-  if selected_val != cur:
-    st.session_state[state_key] = selected_val
-    st.rerun()
-
-
-st.subheader("個体値一括チェッカー")
-
-uploaded_files = st.file_uploader(
-    "個体値スクショをアップロード（複数可）",
-    type=["png", "jpg", "jpeg", "webp"],
-    accept_multiple_files=True,
-)
-
-if "iv_atk" not in st.session_state:
-  st.session_state["iv_atk"] = 15
-if "iv_def" not in st.session_state:
-  st.session_state["iv_def"] = 15
-if "iv_hp" not in st.session_state:
-  st.session_state["iv_hp"] = 15
-
-detected_summary = None
-if uploaded_files:
-  first_img = Image.open(uploaded_files[0])
-  detected = extract_iv(first_img)
-  if detected:
-    detected_summary = f"{detected[0]}/{detected[1]}/{detected[2]}"
-    if st.button("1枚目の自動読み取り値を反映する", use_container_width=True):
-      st.session_state["iv_atk"], st.session_state["iv_def"], st.session_state["iv_hp"] = detected
-      st.rerun()
-
-st.markdown(
-    f'<div class="iv-badge">選択中：{st.session_state["iv_atk"]}/{st.session_state["iv_def"]}/{st.session_state["iv_hp"]}'
-    + (f"（自動推定：{detected_summary}）" if detected_summary else "")
-    + "</div>",
-    unsafe_allow_html=True,
-)
-
-render_iv_selector("こうげき", "iv_atk", 15)
-render_iv_selector("ぼうぎょ", "iv_def", 15)
-render_iv_selector("HP", "iv_hp", 15)
-
-poke_name = st.text_input("ポケモン名（例：メルタン、ウッウ、ピクシー）", value="メルタン")
-league_choice = st.selectbox(
-    "リーグ",
-    [
-        ("スーパーリーグ（CP1500）", "1", 1500),
-        ("ハイパーリーグ（CP2500）", "2", 2500),
-        ("マスターリーグ（CP無制限）", "3", None),
-    ],
-    format_func=lambda x: x[0],
-)
-max_pl = st.select_slider("最大PL", options=[40.0, 50.0, 51.0], value=50.0)
-
-if st.button("一括判定する", type="primary", use_container_width=True):
-  ia, id_, ih = (
-      st.session_state["iv_atk"],
-      st.session_state["iv_def"],
-      st.session_state["iv_hp"],
-  )
-  _, lg_code, cap = league_choice
-  post_st, pre_n, pre_st = find_stats(poke_name)
-
-  st.markdown(f"### 判定結果：{poke_name}（個体値 {ia}/{id_}/{ih}）")
-  if post_st:
-    ba, bd, bh = post_st
-    best_pl, best_cp, best_sp = None, None, -1.0
-    p = 1.0
-    while p <= max_pl:
-      cp = calc_cp(ba, bd, bh, ia, id_, ih, p)
-      if cap is None or cp <= cap:
-        cpm = get_cpm(p)
-        sp = ((ba + ia) * cpm) * ((bd + id_) * cpm) * ((bh + ih) * cpm)
-        if sp > best_sp:
-          best_sp = sp
-          best_pl = p
-          best_cp = cp
-      else:
-        break
-      p = round(p + 0.5, 1)
-
-    if best_pl is not None:
-      info_text = f"最大育成CP：**{best_cp}**（PL **{best_pl}**）"
-      if pre_st:
-        pre_cp = calc_cp(*pre_st, ia, id_, ih, best_pl)
-        info_text += f" / 進化前（{pre_n}）同PL換算CP：**{pre_cp}**"
-      st.success(info_text)
-    else:
-      st.warning("CP上限内で育成可能なPLが見つかりませんでした。")
-  else:
-    st.info("種族値DBに一致しないため、そのまま丸ボタン選択の個体値で判定できます。")
-
-  ranks = fetch_9db_top_ranks(poke_name, lg_code, max_pl)
-  if ranks:
-    st.markdown("**参考ランク表**")
-    st.dataframe(pd.DataFrame(ranks), use_container_width=True, hide_index=True)
+            "個体値": f"{a_v}/{d_v}/{h_v}",
+            "PL": pl_v,
+            "CP": cp_v,
+        }
+        rows.append(item)
+        if (a_v, d_v, h_v) == (ia, id_, ih)
