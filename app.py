@@ -9,17 +9,25 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="個体値順位＆厳選チェッカー", layout="centered")
+st.set_page_config(page_title="個体値順位チェッカー", layout="centered")
 
 st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.4rem;
-        padding-bottom: 2.4rem;
-        padding-left: 0.6rem;
-        padding-right: 0.6rem;
-        max-width: 560px;
+        padding-top: 0.55rem !important;
+        padding-bottom: 0.8rem !important;
+        padding-left: 0.45rem !important;
+        padding-right: 0.45rem !important;
+        max-width: 560px !important;
+    }
+    [data-testid="stVerticalBlock"] {
+        gap: 0.25rem !important;
+    }
+    h3, .stMarkdown p {
+        margin-top: 0 !important;
+        margin-bottom: 0.12rem !important;
+        line-height: 1.2 !important;
     }
     .iv-badge {
         display: inline-block;
@@ -27,12 +35,11 @@ st.markdown(
         color: #1e3a8a;
         border: 1px solid #c7d2fe;
         border-radius: 999px;
-        padding: 0.25rem 0.75rem;
+        padding: 0.12rem 0.55rem;
         font-weight: 700;
-        font-size: 0.92rem;
-        margin-bottom: 0.6rem;
+        font-size: 0.78rem;
+        margin-bottom: 0.15rem;
     }
-    /* 0〜15の選択を1列（横1行）に維持 */
     [data-testid="stPills"] > div,
     [data-testid="stPills"] [role="radiogroup"],
     [data-testid="stButtonGroup"] > div {
@@ -40,20 +47,20 @@ st.markdown(
         flex-direction: row !important;
         flex-wrap: nowrap !important;
         overflow-x: auto !important;
-        gap: 0.25rem !important;
-        padding-bottom: 0.25rem !important;
+        gap: 0.16rem !important;
+        padding-bottom: 0.1rem !important;
         -webkit-overflow-scrolling: touch;
     }
     [data-testid="stPills"] button,
     [data-testid="stButtonGroup"] button {
         flex: 0 0 auto !important;
         border-radius: 999px !important;
-        min-width: 2.05rem !important;
-        width: 2.05rem !important;
-        height: 2.05rem !important;
-        min-height: 2.05rem !important;
+        min-width: 1.65rem !important;
+        width: 1.65rem !important;
+        height: 1.65rem !important;
+        min-height: 1.65rem !important;
         padding: 0 !important;
-        font-size: 0.78rem !important;
+        font-size: 0.7rem !important;
         font-weight: 700 !important;
         white-space: nowrap !important;
     }
@@ -61,7 +68,7 @@ st.markdown(
         display: flex !important;
         flex-direction: row !important;
         flex-wrap: nowrap !important;
-        gap: 0.25rem !important;
+        gap: 0.2rem !important;
         align-items: center !important;
     }
     [data-testid="stHorizontalBlock"] > [data-testid="column"] {
@@ -71,11 +78,37 @@ st.markdown(
     }
     div.stButton > button {
         border-radius: 999px !important;
-        min-height: 2.1rem !important;
-        padding: 0.2rem 0.5rem !important;
-        font-size: 0.82rem !important;
+        min-height: 1.65rem !important;
+        height: 1.65rem !important;
+        padding: 0.05rem 0.4rem !important;
+        font-size: 0.74rem !important;
         font-weight: 700 !important;
         white-space: nowrap !important;
+    }
+    div.stButton > button[kind="primary"] {
+        min-height: 2.0rem !important;
+        height: 2.0rem !important;
+        font-size: 0.82rem !important;
+    }
+    [data-testid="stTextInput"] input {
+        min-height: 1.9rem !important;
+        height: 1.9rem !important;
+        padding-top: 0.15rem !important;
+        padding-bottom: 0.15rem !important;
+        font-size: 0.8rem !important;
+    }
+    [data-testid="stFileUploader"] section {
+        min-height: 2.1rem !important;
+        padding: 0.25rem 0.5rem !important;
+    }
+    [data-testid="stFileUploader"] small,
+    [data-testid="stFileUploader"] span[data-testid="stFileUploaderDropzoneInstructions"] > div > span:nth-child(2) {
+        display: none !important;
+    }
+    [data-testid="stExpander"] summary {
+        padding-top: 0.2rem !important;
+        padding-bottom: 0.2rem !important;
+        min-height: 1.8rem !important;
     }
     </style>
     """,
@@ -340,25 +373,31 @@ def render_iv_selector_one_row(label, state_key):
 
 
 init_state()
-st.subheader("URL貼付 個体値順位チェッカー")
 
-st.text_input(
-    "順位ページのURLを貼り付け（複数ある場合は1行ずつでもOK）",
-    key="url_text",
-)
-st.button("URLを一括削除", on_click=clear_urls, use_container_width=True)
+c_title, c_badge = st.columns([1.3, 1.0])
+with c_title:
+  st.markdown("### 順位チェッカー")
+with c_badge:
+  st.markdown(
+      f'<div class="iv-badge">選択：{st.session_state["iv_atk"]}/{st.session_state["iv_def"]}/{st.session_state["iv_hp"]}</div>',
+      unsafe_allow_html=True,
+  )
+
+st.text_input("URL", key="url_text", label_visibility="collapsed", placeholder="順位ページのURLを貼付")
 
 uploaded_files = st.file_uploader(
-    "個体値スクショをアップロード",
+    "スクショ",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key=f"uploader_{st.session_state['uploader_key']}",
+    label_visibility="collapsed",
 )
-st.button(
-    "写真を一括削除（URL・個体値も一緒に消す）",
-    on_click=clear_photos_and_all_iv,
-    use_container_width=True,
-)
+
+b1, b2 = st.columns(2)
+with b1:
+  st.button("URL全削除", on_click=clear_urls, use_container_width=True)
+with b2:
+  st.button("写真・個体値全削除", on_click=clear_photos_and_all_iv, use_container_width=True)
 
 if uploaded_files:
   first_img = Image.open(uploaded_files[0])
@@ -368,45 +407,39 @@ else:
   st.session_state["detected_iv"] = None
 
 detected = st.session_state["detected_iv"]
-detected_summary = f"{detected[0]}/{detected[1]}/{detected[2]}" if detected else None
-
 if detected:
-  if st.button("スクショの自動読み取り値を反映する", use_container_width=True):
+  if st.button(f"自動読取 {detected[0]}/{detected[1]}/{detected[2]} を反映", use_container_width=True):
     st.session_state["iv_atk"], st.session_state["iv_def"], st.session_state["iv_hp"] = detected
     for k, v in zip(("iv_atk_pills", "iv_def_pills", "iv_hp_pills"), detected):
       if k in st.session_state:
         st.session_state[k] = v
     st.rerun()
 
-st.markdown(
-    f'<div class="iv-badge">選択中：{st.session_state["iv_atk"]}/{st.session_state["iv_def"]}/{st.session_state["iv_hp"]}'
-    + (f"（スクショ推定：{detected_summary}）" if detected_summary else "")
-    + "</div>",
-    unsafe_allow_html=True,
-)
-
 render_iv_selector_one_row("こうげき", "iv_atk")
 render_iv_selector_one_row("ぼうぎょ", "iv_def")
 render_iv_selector_one_row("HP", "iv_hp")
 
-poke_name = st.text_input("ポケモン名（CP計算・進化前CP計算用・任意）", value="")
-league_choice = st.selectbox(
-    "リーグ（URLのlgを上書きしない場合はそのまま）",
-    [
-        ("URLのまま", None, None),
-        ("スーパーリーグ（CP1500）", "1", 1500),
-        ("ハイパーリーグ（CP2500）", "2", 2500),
-        ("マスターリーグ（CP無制限）", "3", None),
-    ],
-    format_func=lambda x: x[0],
-)
-max_pl_choice = st.selectbox(
-    "最大PL（URLのmaxplを上書きしない場合はそのまま）",
-    [("URLのまま", None), ("40.0", 40.0), ("50.0", 50.0), ("51.0", 51.0)],
-    format_func=lambda x: x[0],
-)
+with st.expander("詳細設定（リーグ・最大PL・ポケモン名）"):
+  poke_name = st.text_input("ポケモン名（任意）", value="")
+  league_choice = st.selectbox(
+      "リーグ",
+      [
+          ("URLのまま", None, None),
+          ("スーパー（CP1500）", "1", 1500),
+          ("ハイパー（CP2500）", "2", 2500),
+          ("マスター（無制限）", "3", None),
+      ],
+      format_func=lambda x: x[0],
+  )
+  max_pl_choice = st.selectbox(
+      "最大PL",
+      [("URLのまま", None), ("40.0", 40.0), ("50.0", 50.0), ("51.0", 51.0)],
+      format_func=lambda x: x[0],
+  )
 
-if st.button("URLから順位を確認する", type="primary", use_container_width=True):
+run_clicked = st.button("順位を確認する", type="primary", use_container_width=True)
+
+if run_clicked:
   ia, id_, ih = (
       st.session_state["iv_atk"],
       st.session_state["iv_def"],
@@ -420,23 +453,14 @@ if st.button("URLから順位を確認する", type="primary", use_container_wid
     st.warning("URLを入力してください。")
   else:
     rows, matched, page_info = fetch_ranks_from_url(final_url, ia, id_, ih)
-    st.markdown(f"### 判定結果（個体値 {ia}/{id_}/{ih}）")
-    if page_info:
-      st.caption(f"対象ページ：{page_info}")
-
     if matched:
       st.success(
-          f"選択個体値 **{ia}/{id_}/{ih}** の順位：**{matched['順位']}**（PL:"
-          f" {matched['PL']} / CP: {matched['CP']}）"
+          f"**{ia}/{id_}/{ih}** → **{matched['順位']}**（PL: {matched['PL']} / CP: {matched['CP']}）"
       )
     elif rows:
-      st.info(
-          f"上位表示行の中に {ia}/{id_}/{ih} の完全一致行はありませんでした（下の表を確認してください）。"
-      )
+      st.info(f"上位行に {ia}/{id_}/{ih} はありませんでした。")
     else:
-      st.warning(
-          "表データを取得できませんでした。URLの形式やページ構造を確認してください。"
-      )
+      st.warning("表データを取得できませんでした。")
 
     if poke_name.strip():
       post_st, pre_n, pre_st = find_stats(poke_name.strip())
@@ -457,12 +481,12 @@ if st.button("URLから順位を確認する", type="primary", use_container_wid
             break
           p = round(p + 0.5, 1)
         if best_pl is not None:
-          msg = f"{poke_name.strip()} 育成目安：最大CP **{best_cp}**（PL **{best_pl}**）"
+          msg = f"{poke_name.strip()}：最大CP **{best_cp}**（PL **{best_pl}**）"
           if pre_st:
             pre_cp = calc_cp(*pre_st, ia, id_, ih, best_pl)
-            msg += f" / 進化前（{pre_n}）同PL換算CP：**{pre_cp}**"
+            msg += f" / 進化前（{pre_n}）：**{pre_cp}**"
           st.info(msg)
 
     if rows:
-      st.markdown("**取得した順位一覧**")
-      st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
+      with st.expander("順位一覧を表示"):
+        st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
