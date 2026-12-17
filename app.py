@@ -3,87 +3,99 @@ import re
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
+import numpy as np
 import pandas as pd
+from PIL import Image
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 
-st.set_page_config(page_title="採用率上位＆厳選ラインチェッカー", layout="centered")
+st.set_page_config(page_title="個体値一括チェッカー", layout="centered")
 
 st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 1.5rem;
+        padding-top: 2.2rem;
         padding-bottom: 2.2rem;
-        padding-left: 0.75rem;
-        padding-right: 0.75rem;
+        padding-left: 0.65rem;
+        padding-right: 0.65rem;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# リーグ別の採用率サンプルデータ（必要に応じて最新ランキングに更新可能）
-USAGE_DATA = {
-    "スーパーリーグ（CP1500）": {
-        "lg": "1",
-        "cap": 1500,
-        "rankings": [
-            {"rank": 1, "name": "ウッウ", "rate": "18.1%"},
-            {"rank": 2, "name": "ピクシー", "rate": "15.7%"},
-            {"rank": 3, "name": "メルメタル", "rate": "13.8%"},
-            {"rank": 4, "name": "ミミロップ", "rate": "11.9%"},
-            {"rank": 5, "name": "ヌオー", "rate": "11.4%"},
-            {"rank": 6, "name": "ガラガラ", "rate": "10.1%"},
-            {"rank": 7, "name": "ノコッチ", "rate": "10.0%"},
-            {"rank": 8, "name": "チルタリス", "rate": "9.6%"},
-            {"rank": 9, "name": "デンヂムシ", "rate": "9.2%"},
-            {"rank": 10, "name": "キュウコン", "rate": "8.8%"},
-            {"rank": 11, "name": "ミミッキュ", "rate": "8.5%"},
-            {"rank": 12, "name": "ドヒドイデ", "rate": "6.4%"},
-            {"rank": 13, "name": "サザンドラ", "rate": "6.4%"},
-            {"rank": 14, "name": "ドオー", "rate": "6.1%"},
-            {"rank": 15, "name": "ブルンゲル", "rate": "5.8%"},
-            {"rank": 16, "name": "ヤミラミ", "rate": "5.5%"},
-            {"rank": 17, "name": "カメックス", "rate": "5.4%"},
-            {"rank": 18, "name": "マリルリ", "rate": "5.1%"},
-            {"rank": 19, "name": "デカヌチャン", "rate": "5.1%"},
-            {"rank": 20, "name": "ホルード", "rate": "4.7%"},
-        ],
-    },
-    "ハイパーリーグ（CP2500）": {
-        "lg": "2",
-        "cap": 2500,
-        "rankings": [
-            {"rank": 1, "name": "コノヨザル", "rate": "上位"},
-            {"rank": 2, "name": "ラウドボーン", "rate": "上位"},
-            {"rank": 3, "name": "オーダイル", "rate": "上位"},
-            {"rank": 4, "name": "クレベース", "rate": "上位"},
-            {"rank": 5, "name": "ギラティナ", "rate": "上位"},
-            {"rank": 6, "name": "アーマーガア", "rate": "上位"},
-            {"rank": 7, "name": "ヌオー", "rate": "上位"},
-            {"rank": 8, "name": "ドオー", "rate": "上位"},
-            {"rank": 9, "name": "ピクシー", "rate": "上位"},
-            {"rank": 10, "name": "エンペルト", "rate": "上位"},
-        ],
-    },
-    "マスターリーグ（CP無制限）": {
-        "lg": "3",
-        "cap": None,
-        "rankings": [
-            {"rank": 1, "name": "ディアルガ", "rate": "上位"},
-            {"rank": 2, "name": "パルキア", "rate": "上位"},
-            {"rank": 3, "name": "ザシアン", "rate": "上位"},
-            {"rank": 4, "name": "ホウオウ", "rate": "上位"},
-            {"rank": 5, "name": "キュレム", "rate": "上位"},
-            {"rank": 6, "name": "ランドロス", "rate": "上位"},
-            {"rank": 7, "name": "ルギア", "rate": "上位"},
-            {"rank": 8, "name": "ドリュウズ", "rate": "上位"},
-            {"rank": 9, "name": "カイオーガ", "rate": "上位"},
-            {"rank": 10, "name": "メタグロス", "rate": "上位"},
-        ],
-    },
-}
+if "url_input" not in st.session_state:
+  st.session_state.url_input = ""
+if "url_history" not in st.session_state:
+  st.session_state.url_history = []
+if "input_gen" not in st.session_state:
+  st.session_state.input_gen = 0
+if "last_url" not in st.session_state:
+  st.session_state.last_url = ""
+if "history_picker" not in st.session_state:
+  st.session_state.history_picker = ""
+
+qp = st.query_params
+for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
+  if sk not in st.session_state:
+    if k in qp and qp[k].isdigit() and 0 <= int(qp[k]) <= 15:
+      st.session_state[sk] = int(qp[k])
+    else:
+      st.session_state[sk] = None
+
+
+def sync_qp_from_state():
+  for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
+    v = st.session_state.get(sk)
+    if v is not None:
+      st.query_params[k] = str(v)
+    elif k in st.query_params:
+      del st.query_params[k]
+
+
+def reset_inputs():
+  st.session_state.input_gen += 1
+  st.session_state.iv_atk = None
+  st.session_state.iv_def = None
+  st.session_state.iv_hp = None
+  for k in ("atk", "def", "hp"):
+    if k in st.query_params:
+      del st.query_params[k]
+
+
+def on_url_change():
+  new_url = st.session_state.url_input.strip()
+  if new_url != st.session_state.last_url:
+    st.session_state.last_url = new_url
+    reset_inputs()
+
+
+def clear_url():
+  st.session_state.url_input = ""
+  st.session_state.last_url = ""
+  reset_inputs()
+
+
+def on_history_pick():
+  picked = st.session_state.get("history_picker", "")
+  if picked and picked != st.session_state.url_input:
+    st.session_state.url_input = picked
+    st.session_state.last_url = picked
+    reset_inputs()
+  st.session_state.history_picker = ""
+
+
+def add_url_history(u, label):
+  u = u.strip()
+  if not u.startswith("http"):
+    return
+  disp = label.strip() if label and label.strip() else u
+  hist = [x for x in st.session_state.url_history if x["url"] != u]
+  hist.insert(0, {"url": u, "label": disp})
+  st.session_state.url_history = hist[:25]
+
 
 CPM = {
     1: 0.094,
@@ -204,165 +216,466 @@ def find_stats(jp_name):
   return post_st, pre_n, pre_st
 
 
+def extract_info(soup, url):
+  name, cond = "", ""
+  for tag in [soup.find("h1"), soup.find("h2"), soup.title]:
+    if not tag:
+      continue
+    t = tag.get_text(" ", strip=True)
+    if "の個体値" in t:
+      name = t.split("の個体値")[0].strip()
+      break
+    m = re.search(
+        r"([^\s（(【]+)\s*[（(](?:スーパー|ハイパー|マスター|リトル)", t
+    )
+    if m:
+      name = m.group(1).strip()
+      break
+
+  if not name:
+    sel = soup.find("select", {"id": "id"}) or soup.find(
+        "select", {"name": "id"}
+    )
+    if sel and sel.find("option", selected=True):
+      name = sel.find("option", selected=True).get_text(strip=True)
+
+  full_text = soup.get_text("\n", strip=True)
+  m_cond = re.search(r"(【(?:与ダメ|被ダメ)条件】[^\n]+)", full_text)
+  if m_cond:
+    cond = m_cond.group(1).strip()
+  else:
+    for h3 in soup.find_all("h3"):
+      t = h3.get_text(strip=True)
+      if (
+          t
+          and "ステータスで絞り込み" not in t
+          and "個体値ランク" not in t
+      ):
+        cond = t
+        break
+
+  qs = parse_qs(urlparse(url).query)
+  lc = qs.get("lg", [""])[0]
+  lg = {"1": "スーパー", "2": "ハイパー", "3": "マスター", "0": "リトル"}.get(
+      lc, ""
+  )
+  cap = {"1": 1500, "2": 2500, "0": 500}.get(lc, None)
+  max_pl = parse_pl(qs.get("maxpl", ["50"])[0]) or 50.0
+  rn = name or f"ID:{qs.get('id', ['不明'])[0]}"
+  return rn, (f"{rn}（{lg}）" if lg else rn), cond, cap, max_pl
+
+
+def parse_rank_table(soup):
+  rmap = {}
+  for tr in soup.find_all("tr"):
+    tds = [td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
+    if len(tds) < 6:
+      continue
+    r_num = parse_int(tds[0])
+    if r_num is None or r_num <= 0 or not re.fullmatch(r"\d+\s*位?", tds[0]):
+      continue
+    if not (tds[1].isdigit() and tds[2].isdigit() and tds[3].isdigit()):
+      continue
+    ia, id_, ih = int(tds[1]), int(tds[2]), int(tds[3])
+    if not (0 <= ia <= 15 and 0 <= id_ <= 15 and 0 <= ih <= 15):
+      continue
+    k = (ia, id_, ih)
+    if k not in rmap:
+      rmap[k] = {"r": r_num, "pl": tds[4], "cp": tds[5]}
+  return rmap
+
+
 @st.cache_data(ttl=3600)
-def fetch_9db_top_ranks(poke_name, lg_code, max_pl):
-  """9db.jp の検索・ランク表から上位個体値とPL/CPを取得する"""
+def query_9db_single_iv(base_url, ia, id_, ih):
+  parsed = urlparse(base_url)
+  qs = parse_qs(parsed.query, keep_blank_values=True)
+  qs["atk"] = [str(ia)]
+  qs["def"] = [str(id_)]
+  qs["hp"] = [str(ih)]
+  new_query = urlencode(qs, doseq=True)
+  target_url = urlunparse(parsed._replace(query=new_query))
+
   ua = (
       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
       " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
       " Safari/604.1"
   )
-  # 9db.jp の個体値ランク検索ページに名前・リーグ・最大PLを渡す
-  params = {"lg": lg_code, "maxpl": str(max_pl)}
-  search_url = "https://9db.jp/pokego/data/4357?" + urlencode(params)
-  try:
-    resp = requests.get(search_url, headers={"User-Agent": ua}, timeout=15)
-    soup = BeautifulSoup(resp.content, "html.parser")
-  except Exception:
-    return []
+  soup = BeautifulSoup(
+      requests.get(target_url, headers={"User-Agent": ua}, timeout=15).content,
+      "html.parser",
+  )
 
-  results = []
+  iv_str = f"{ia}/{id_}/{ih}"
   for tr in soup.find_all("tr"):
     tds = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
-    if len(tds) >= 6:
-      r_num = parse_int(tds[0])
-      if (
-          r_num
-          and r_num <= 10
-          and tds[1].isdigit()
-          and tds[2].isdigit()
-          and tds[3].isdigit()
-      ):
-        results.append({
-            "順位": f"{r_num}位",
-            "個体値": f"{tds[1]}/{tds[2]}/{tds[3]}",
-            "PL": tds[4],
-            "CP": tds[5],
-        })
-  return results
+    if len(tds) >= 4 and tds[0].replace(" ", "") == iv_str:
+      m_pl = re.search(r"PL\s*(\d+(?:\.\d+)?)", tds[1])
+      m_cp = re.search(r"CP\s*(\d+)", tds[1])
+      pl_val = float(m_pl.group(1)) if m_pl else None
+      cp_str = f"CP{m_cp.group(1)}" if m_cp else tds[1]
+      rank_str = tds[3]
+      return {
+          "rank_disp": rank_str,
+          "pl": pl_val,
+          "cp": cp_str,
+          "in_cond": "位" in rank_str,
+      }
+  return None
 
 
-def calc_top_pvp_candidates(post_st, cap, max_pl, top_n=10):
-  """種族値とCP上限からPvP理想個体（最大ステータス積）の上位を算出する"""
-  if not post_st:
-    return []
-  ba, bd, bh = post_st
-  scored = []
-  for ia in range(16):
-    for id_ in range(16):
-      for ih in range(16):
-        best_pl = None
-        best_cp = None
-        best_stat_prod = -1.0
-        p = 1.0
-        while p <= max_pl:
-          cp = calc_cp(ba, bd, bh, ia, id_, ih, p)
-          if cap is None or cp <= cap:
-            cpm = get_cpm(p)
-            stat_prod = ((ba + ia) * cpm) * ((bd + id_) * cpm) * ((bh + ih) * cpm)
-            if stat_prod > best_stat_prod:
-              best_stat_prod = stat_prod
-              best_pl = p
-              best_cp = cp
-          else:
-            break
-          p = round(p + 0.5, 1)
-        if best_pl is not None:
-          scored.append({
-              "stat_prod": best_stat_prod,
-              "atk": ia,
-              "def": id_,
-              "hp": ih,
-              "pl": best_pl,
-              "cp": best_cp,
-          })
-
-  scored.sort(key=lambda x: x["stat_prod"], reverse=True)
-  if not scored:
-    return []
-  top_prod = scored[0]["stat_prod"]
-  rows = []
-  for idx, item in enumerate(scored[:top_n], start=1):
-    pct = (item["stat_prod"] / top_prod) * 100 if top_prod > 0 else 100.0
-    rows.append({
-        "理想順": f"{idx}位",
-        "個体値": f"{item['atk']}/{item['def']}/{item['hp']}",
-        "PL": item["pl"],
-        "CP": item["cp"],
-        "理想比": f"{pct:.2f}%",
-    })
-  return rows
+def extract_iv(img):
+  arr = np.array(img.convert("RGB"))
+  h, w = arr.shape[:2]
+  card = arr[int(h * 0.65) : int(h * 0.88), int(w * 0.08) : int(w * 0.52)]
+  r, g, b = (
+      card[:, :, 0].astype(int),
+      card[:, :, 1].astype(int),
+      card[:, :, 2].astype(int),
+  )
+  gauge = (r > 205) & ((r - b) > 65) & (g > 70) & (g < 190)
+  ch, cw = card.shape[:2]
+  gx1, gx2 = int(cw * 0.08), int(cw * 0.88)
+  g_area, gw = gauge[:, gx1:gx2], gx2 - gx1
+  w_rows = np.where(
+      ((r > 235) & (g > 235) & (b > 235)).mean(axis=1) > 0.5
+  )[0]
+  if len(w_rows) < 20 or (w_rows[-1] - w_rows[0]) < 50:
+    return None
+  top_y, card_h = w_rows[0], w_rows[-1] - w_rows[0]
+  ivs = []
+  for br in [0.31, 0.58, 0.85]:
+    yc = int(top_y + card_h * br)
+    xs = np.where(g_area[max(0, yc - 2) : min(ch, yc + 3), :].any(axis=0))[0]
+    ivs.append(
+        0
+        if (len(xs) == 0 or xs[0] > gw * 0.15)
+        else max(0, min(15, int(round((xs[-1] / gw) * 15))))
+    )
+  return tuple(ivs)
 
 
-st.subheader("採用率上位＆厳選ラインチェッカー")
+def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
+  atk_js = "null" if atk_v is None else str(atk_v)
+  def_js = "null" if def_v is None else str(def_v)
+  hp_js = "null" if hp_v is None else str(hp_v)
 
-league_name = st.selectbox("リーグを選択", list(USAGE_DATA.keys()))
-league_info = USAGE_DATA[league_name]
-max_items = len(league_info["rankings"])
-top_k = st.slider(
-    "採用率の上位何匹まで表示？",
-    min_value=3,
-    max_value=max_items,
-    value=min(10, max_items),
+  html = f"""
+  <div id="iv-picker-{gen_num}" style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: inherit; padding-bottom: 6px;">
+    <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px;">
+      選択中：<span id="iv-summary">
+        {(str(atk_v) if atk_v is not None else "?")} /
+        {(str(def_v) if def_v is not None else "?")} /
+        {(str(hp_v) if hp_v is not None else "?")}
+      </span>
+    </div>
+    <div id="rows-container"></div>
+  </div>
+
+  <script>
+  (function() {{
+    const state = {{
+      atk: {atk_js},
+      def: {def_js},
+      hp: {hp_js}
+    }};
+    const rowsDef = [
+      {{ key: "atk", label: "こうげき" }},
+      {{ key: "def", label: "ぼうぎょ" }},
+      {{ key: "hp",  label: "HP" }}
+    ];
+
+    const container = document.getElementById("rows-container");
+    const summary = document.getElementById("iv-summary");
+
+    function updateUrlParams() {{
+      try {{
+        const url = new URL(window.parent.location.href);
+        ["atk", "def", "hp"].forEach(k => {{
+          if (state[k] !== null && state[k] !== undefined) {{
+            url.searchParams.set(k, String(state[k]));
+          }} else {{
+            url.searchParams.delete(k);
+          }}
+        }});
+        window.parent.history.replaceState({{}}, "", url.toString());
+      }} catch (e) {{}}
+    }}
+
+    function render() {{
+      summary.textContent =
+        (state.atk !== null ? state.atk : "?") + " / " +
+        (state.def !== null ? state.def : "?") + " / " +
+        (state.hp  !== null ? state.hp  : "?");
+
+      container.innerHTML = "";
+      rowsDef.forEach(r => {{
+        const rowWrap = document.createElement("div");
+        rowWrap.style.marginBottom = "10px";
+
+        const lbl = document.createElement("div");
+        lbl.textContent = r.label;
+        lbl.style.fontSize = "12px";
+        lbl.style.fontWeight = "600";
+        lbl.style.marginBottom = "5px";
+        lbl.style.opacity = "0.9";
+        rowWrap.appendChild(lbl);
+
+        const strip = document.createElement("div");
+        strip.style.display = "flex";
+        strip.style.gap = "3px";
+        strip.style.padding = "2px 0";
+        strip.style.alignItems = "center";
+
+        for (let n = 0; n <= 15; n++) {{
+          const selected = (state[r.key] === n);
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.textContent = String(n);
+          btn.style.flex = "1 1 0";
+          btn.style.minWidth = "0";
+          btn.style.height = "22px";
+          btn.style.borderRadius = "999px";
+          btn.style.border = selected ? "1.5px solid #c94a4a" : "1px solid rgba(150,150,150,0.4)";
+          btn.style.background = selected ? "#e56b6f" : "rgba(229,107,111,0.28)";
+          btn.style.color = selected ? "#ffffff" : "inherit";
+          btn.style.fontSize = "11px";
+          btn.style.fontWeight = selected ? "800" : "600";
+          btn.style.padding = "0";
+          btn.style.cursor = "pointer";
+          btn.style.lineHeight = "20px";
+          btn.style.textAlign = "center";
+
+          btn.addEventListener("click", () => {{
+            state[r.key] = (state[r.key] === n) ? null : n;
+            updateUrlParams();
+            render();
+          }});
+
+          strip.appendChild(btn);
+        }}
+
+        rowWrap.appendChild(strip);
+        container.appendChild(rowWrap);
+      }});
+    }}
+
+    render();
+  }})();
+  </script>
+  """
+  components.html(html, height=220, scrolling=False)
+
+
+st.subheader("個体値一括チェッカー")
+
+c1, c2 = st.columns([6, 1])
+with c1:
+  url = st.text_input(
+      "URL",
+      key="url_input",
+      on_change=on_url_change,
+      placeholder="URLを貼り付け",
+      label_visibility="collapsed",
+  )
+with c2:
+  st.button("✕", on_click=clear_url, use_container_width=True)
+
+if st.session_state.url_history:
+  hist_map = {
+      item["url"]: item["label"] for item in st.session_state.url_history
+  }
+  hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
+  st.selectbox(
+      "🕒 使ったURLの履歴",
+      options=hist_urls,
+      key="history_picker",
+      on_change=on_history_pick,
+      format_func=lambda u: (
+          "履歴からポケモンを選ぶ..." if u == "" else hist_map.get(u, u)
+      ),
+      label_visibility="collapsed",
+  )
+
+gen = st.session_state.input_gen
+files = st.file_uploader(
+    "スクショ画像（複数OK）",
+    type=["png", "jpg", "jpeg"],
+    accept_multiple_files=True,
+    key=f"files_{gen}",
 )
-max_pl = st.select_slider(
-    "最大PL", options=[40.0, 50.0, 51.0], value=50.0
+
+render_circle_iv_selector(
+    st.session_state.iv_atk,
+    st.session_state.iv_def,
+    st.session_state.iv_hp,
+    gen,
 )
 
-top_list = league_info["rankings"][:top_k]
-poke_options = [f"{x['rank']}位：{x['name']}（採用率 {x['rate']}）" for x in top_list]
-
-st.markdown("**採用率ランキング上位**")
-st.dataframe(
-    pd.DataFrame([
-        {
-            "採用順": f"{x['rank']}位",
-            "ポケモン": x["name"],
-            "採用率": x["rate"],
-        }
-        for x in top_list
-    ]),
-    use_container_width=True,
-    hide_index=True,
+qp_now = st.query_params
+cur_atk = (
+    int(qp_now["atk"])
+    if "atk" in qp_now and qp_now["atk"].isdigit() and 0 <= int(qp_now["atk"]) <= 15
+    else st.session_state.iv_atk
+)
+cur_def = (
+    int(qp_now["def"])
+    if "def" in qp_now and qp_now["def"].isdigit() and 0 <= int(qp_now["def"]) <= 15
+    else st.session_state.iv_def
+)
+cur_hp = (
+    int(qp_now["hp"])
+    if "hp" in qp_now and qp_now["hp"].isdigit() and 0 <= int(qp_now["hp"]) <= 15
+    else st.session_state.iv_hp
 )
 
-selected_label = st.selectbox("厳選ラインを調べたいポケモンを選択", poke_options)
-selected_poke = top_list[poke_options.index(selected_label)]["name"]
+has_selected_iv = (
+    cur_atk is not None and cur_def is not None and cur_hp is not None
+)
+has_any_iv_touch = (
+    cur_atk is not None or cur_def is not None or cur_hp is not None
+)
 
-if st.button("厳選ラインを調べる", type="primary", use_container_width=True):
-  with st.spinner(f"{selected_poke} の厳選ラインを計算中..."):
-    post_st, pre_n, pre_st = find_stats(selected_poke)
-    cap = league_info["cap"]
+if files or has_any_iv_touch:
+  st.button(
+      "🧹 クリア",
+      on_click=reset_inputs,
+      use_container_width=True,
+  )
 
-    st.markdown(f"### 🎯 {selected_poke}（{league_name}）")
+st.write("")
 
-    if not post_st:
-      st.warning(
-          "種族値データを取得できませんでした。フォルム表記（例：ガラルのすがた等）や通信状況を確認してください。"
-      )
-    else:
-      # 進化前CP上限の目安を表示
-      if cap and pre_st:
-        candidates = calc_top_pvp_candidates(post_st, cap, max_pl, top_n=20)
-        pre_cps = [calc_cp(*pre_st, c["個体値"].split("/")[0] if False else int(c["個体値"].split("/")[0]), int(c["個体値"].split("/")[1]), int(c["個体値"].split("/")[2]), c["PL"]) for c in candidates]
-        if pre_cps:
-          st.info(
-              f"💡 **進化前（{pre_n}）の厳選目安**：上位個体ラインでは **CP {min(pre_cps)}〜{max(pre_cps)}** 付近が目安（検索用：`{pre_n}&cp-{max(pre_cps)}`）"
-          )
+if st.button("一括判定する", type="primary", use_container_width=True):
+  st.session_state.iv_atk = cur_atk
+  st.session_state.iv_def = cur_def
+  st.session_state.iv_hp = cur_hp
+  sync_qp_from_state()
 
-      st.markdown("**理想個体（ステータス積ベース）TOP10**")
-      top_rows = calc_top_pvp_candidates(post_st, cap, max_pl, top_n=10)
-      if top_rows:
-        # 進化前CPも添える
-        enriched = []
-        for r in top_rows:
-          ia, id_, ih = map(int, r["個体値"].split("/"))
-          row_obj = dict(r)
-          if pre_st:
-            row_obj["進化前CP"] = calc_cp(*pre_st, ia, id_, ih, r["PL"])
-          enriched.append(row_obj)
-        st.dataframe(
-            pd.DataFrame(enriched), use_container_width=True, hide_index=True
+  if not url.startswith("http"):
+    st.error("URLを入力してください。")
+  elif not files and not has_selected_iv:
+    st.error("画像を入れるか、こうげき・ぼうぎょ・HPを0〜15で選んでください。")
+  else:
+    items = [
+        {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
+    ]
+    if has_selected_iv:
+      items.append({
+          "src": "丸数字選択",
+          "iv": (cur_atk, cur_def, cur_hp),
+      })
+    with st.spinner("解析中..."):
+      try:
+        ua = (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+            " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
+            " Safari/604.1"
         )
-      else:
-        st.warning("該当リーグのCP上限内で育成可能な個体が見つかりませんでした。")
+        soup = BeautifulSoup(
+            requests.get(url, headers={"User-Agent": ua}, timeout=15).content,
+            "html.parser",
+        )
+        raw_n, p_name, cond, cap, max_pl = extract_info(soup, url)
+
+        add_url_history(url, p_name)
+        st.session_state.last_url = url.strip()
+
+        post_st, pre_n, pre_st = find_stats(raw_n)
+        rmap = parse_rank_table(soup)
+        is_9db = "9db.jp" in url
+
+        if not rmap and not is_9db and not post_st:
+          st.warning("表が読み取れませんでした。")
+        else:
+          st.subheader(f"🔍 {p_name}")
+          if cond:
+            st.caption(f"条件：{cond}")
+
+          if cap and pre_st and rmap:
+            cps = []
+            for iv_k, v in rmap.items():
+              pl_num = parse_pl(v["pl"])
+              if pl_num is not None:
+                cps.append(calc_cp(*pre_st, *iv_k, pl_num))
+            if cps:
+              st.warning(
+                  f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
+                  f" {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！"
+              )
+              st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
+
+          rows = []
+          for it in items:
+            iv = it["iv"]
+            if not iv:
+              rows.append({
+                  "元": it["src"],
+                  "個体値": "-",
+                  "順位": "-",
+                  "進化前上限": "-",
+                  "進化後CP": "-",
+              })
+              continue
+
+            ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
+            pl_num = None
+            after_cp = "-"
+            rank_disp = "-"
+
+            if iv in rmap:
+              inf = rmap[iv]
+              pl_num = parse_pl(inf["pl"])
+              after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
+              rank_disp = f"{inf['r']}位"
+            elif is_9db:
+              res_9db = query_9db_single_iv(url, *iv)
+              if res_9db:
+                pl_num = res_9db["pl"]
+                after_cp = (
+                    f"{res_9db['cp']} (PL{pl_num:g})"
+                    if pl_num is not None
+                    else res_9db["cp"]
+                )
+                rank_disp = res_9db["rank_disp"]
+            else:
+              rows.append({
+                  "元": it["src"],
+                  "個体値": ivs,
+                  "順位": "圏外",
+                  "進化前上限": "-",
+                  "進化後CP": "-",
+              })
+              continue
+
+            if pre_st and pl_num is not None:
+              if cap and post_st:
+                over_pl = None
+                p_scan = 1.0
+                while p_scan <= 51.0:
+                  if calc_cp(*post_st, *iv, p_scan) > cap:
+                    over_pl = p_scan
+                    break
+                  p_scan = round(p_scan + 0.5, 1)
+                if over_pl is not None:
+                  limit_cp = calc_cp(*pre_st, *iv, over_pl)
+                  ps = f"CP {limit_cp}以上は超過"
+                else:
+                  ps = f"超過なし(最大PL{max_pl:g})"
+              else:
+                limit_cp = calc_cp(*pre_st, *iv, pl_num)
+                ps = f"CP {limit_cp}目安"
+            else:
+              ps = f"PL {pl_num}" if pl_num is not None else "-"
+
+            rows.append({
+                "元": it["src"],
+                "個体値": ivs,
+                "順位": rank_disp,
+                "進化前上限": ps,
+                "進化後CP": after_cp,
+            })
+
+          st.dataframe(
+              pd.DataFrame(rows), use_container_width=True, hide_index=True
+          )
+      except Exception as e:
+        st.error(f"エラー: {e}")
