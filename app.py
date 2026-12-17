@@ -38,8 +38,6 @@ if "last_url" not in st.session_state:
   st.session_state.last_url = ""
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
-if "manual_ivs_text" not in st.session_state:
-  st.session_state.manual_ivs_text = ""
 
 qp = st.query_params
 for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
@@ -64,7 +62,6 @@ def reset_inputs():
   st.session_state.iv_atk = None
   st.session_state.iv_def = None
   st.session_state.iv_hp = None
-  st.session_state.manual_ivs_text = ""
   for k in ("atk", "def", "hp"):
     if k in st.query_params:
       del st.query_params[k]
@@ -104,17 +101,6 @@ def add_url_history(u, label):
   hist = [x for x in st.session_state.url_history if x["url"] != u]
   hist.insert(0, {"url": u, "label": disp})
   st.session_state.url_history = hist[:25]
-
-
-def parse_manual_ivs(text):
-  found = []
-  for m in re.finditer(r"(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})", text or ""):
-    a, d, h = int(m.group(1)), int(m.group(2)), int(m.group(3))
-    if 0 <= a <= 15 and 0 <= d <= 15 and 0 <= h <= 15:
-      tup = (a, d, h)
-      if tup not in found:
-        found.append(tup)
-  return found
 
 
 CPM = {
@@ -375,30 +361,33 @@ def extract_iv(img):
 
 
 def render_side_by_side_comparison(
-    ref_files, my_files, cur_atk, cur_def, cur_hp, manual_list
+    ref_files, my_files, cur_atk, cur_def, cur_hp
 ):
-  if not ref_files and not my_files and not manual_list and cur_atk is None and cur_def is None and cur_hp is None:
+  has_picked = cur_atk is not None or cur_def is not None or cur_hp is not None
+  if not ref_files and not my_files and not has_picked:
     return
 
-  st.markdown("#### 🔍 参考スクショ＆手持ち・手打ち個体値の見比べ")
+  st.markdown("#### 🔍 参考スクショ＆選んだ個体値・スクショの見比べ")
 
   summary_chips = []
-  if cur_atk is not None or cur_def is not None or cur_hp is not None:
+  if has_picked:
     summary_chips.append(
-        f"丸数字選択: **{cur_atk if cur_atk is not None else '?'} / {cur_def if cur_def is not None else '?'} / {cur_hp if cur_hp is not None else '?'}**"
-    )
-  if manual_list:
-    summary_chips.append(
-        "手打ち候補: **" + ", ".join(f"{a}/{d}/{h}" for a, d, h in manual_list) + "**"
+        f"選択中: **{cur_atk if cur_atk is not None else '?'} / "
+        f"{cur_def if cur_def is not None else '?'} / "
+        f"{cur_hp if cur_hp is not None else '?'}**"
     )
   if my_files:
     extracted_labels = []
     for f in my_files:
       iv = extract_iv(Image.open(f))
       extracted_labels.append(
-          f"{f.name} ({iv[0]}/{iv[1]}/{iv[2]})" if iv else f"{f.name} (読取?-?-?)"
+          f"{f.name} ({iv[0]}/{iv[1]}/{iv[2]})"
+          if iv
+          else f"{f.name} (読取?-?-?)"
       )
-    summary_chips.append("手持ちスクショ: **" + " / ".join(extracted_labels) + "**")
+    summary_chips.append(
+        "自分のスクショ: **" + " / ".join(extracted_labels) + "**"
+    )
 
   if summary_chips:
     st.markdown(" / ".join(summary_chips))
@@ -413,15 +402,13 @@ def render_side_by_side_comparison(
             use_container_width=True,
         )
       with right:
-        st.markdown("**見比べ対象（手持ち・手打ち）**")
-        if cur_atk is not None or cur_def is not None or cur_hp is not None:
+        st.markdown("**見比べ対象**")
+        if has_picked:
           st.info(
-              f"選択個体値：{cur_atk if cur_atk is not None else '?'} / "
+              f"丸数字選択：{cur_atk if cur_atk is not None else '?'} / "
               f"{cur_def if cur_def is not None else '?'} / "
               f"{cur_hp if cur_hp is not None else '?'}"
           )
-        if manual_list:
-          st.write("手打ち個体値：", ", ".join(f"`{a}/{d}/{h}`" for a, d, h in manual_list))
         if my_files:
           for mf in my_files:
             m_iv = extract_iv(Image.open(mf))
@@ -431,8 +418,10 @@ def render_side_by_side_comparison(
                 caption=f"{mf.name}（推定 {iv_txt}）",
                 use_container_width=True,
             )
-        elif not manual_list and cur_atk is None and cur_def is None and cur_hp is None:
-          st.caption("右側に並べる手持ちスクショや個体値を追加するとここで見比べられます。")
+        elif not has_picked:
+          st.caption(
+              "丸数字を選ぶか自分のスクショを追加するとここで見比べられます。"
+          )
   elif my_files:
     cols = st.columns(2 if len(my_files) > 1 else 1)
     for i, mf in enumerate(my_files):
@@ -585,12 +574,6 @@ if ref_files:
       use_container_width=True,
   )
 
-st.text_input(
-    "手で打ち込む個体値（例: 2/15/12, 10/15/11）",
-    key="manual_ivs_text",
-    placeholder="手打ち個体値（例: 2/15/12, 10/15/11）",
-)
-
 if st.session_state.url_history:
   hist_map = {
       item["url"]: item["label"] for item in st.session_state.url_history
@@ -639,16 +622,11 @@ cur_hp = (
     else st.session_state.iv_hp
 )
 
-manual_list = parse_manual_ivs(st.session_state.manual_ivs_text)
-
 has_selected_iv = (
     cur_atk is not None and cur_def is not None and cur_hp is not None
 )
 has_any_iv_touch = (
-    cur_atk is not None
-    or cur_def is not None
-    or cur_hp is not None
-    or bool(manual_list)
+    cur_atk is not None or cur_def is not None or cur_hp is not None
 )
 
 if files or has_any_iv_touch:
@@ -668,8 +646,8 @@ if st.button("一括判定する", type="primary", use_container_width=True):
 
   if not url.startswith("http"):
     st.error("URLを入力してください。")
-  elif not files and not has_selected_iv and not manual_list:
-    st.error("画像を入れるか、個体値を選んで/打ち込んでください。")
+  elif not files and not has_selected_iv:
+    st.error("画像を入れるか、こうげき・ぼうぎょ・HPを0〜15で選んでください。")
   else:
     items = [
         {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
@@ -678,11 +656,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       items.append({
           "src": "丸数字選択",
           "iv": (cur_atk, cur_def, cur_hp),
-      })
-    for m_iv in manual_list:
-      items.append({
-          "src": "手打ち入力",
-          "iv": m_iv,
       })
     with st.spinner("解析中..."):
       try:
@@ -799,13 +772,13 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               pd.DataFrame(rows), use_container_width=True, hide_index=True
           )
           render_side_by_side_comparison(
-              ref_files, files, cur_atk, cur_def, cur_hp, manual_list
+              ref_files, files, cur_atk, cur_def, cur_hp
           )
       except Exception as e:
         st.error(f"エラー: {e}")
 
-if ref_files or files or manual_list or cur_atk is not None or cur_def is not None or cur_hp is not None:
-  with st.expander("🔍 いつでも参考スクショ＆手持ち・手打ち個体値を見比べる"):
+if ref_files or files or cur_atk is not None or cur_def is not None or cur_hp is not None:
+  with st.expander("🔍 いつでも参考スクショ＆選んだ個体値・スクショを見比べる"):
     render_side_by_side_comparison(
-        ref_files, files, cur_atk, cur_def, cur_hp, manual_list
+        ref_files, files, cur_atk, cur_def, cur_hp
     )
