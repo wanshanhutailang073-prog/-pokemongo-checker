@@ -1,3 +1,4 @@
+import io
 import math
 import re
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
@@ -5,7 +6,7 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 from bs4 import BeautifulSoup
 import numpy as np
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageOps
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -329,10 +330,25 @@ def query_9db_single_iv(base_url, ia, id_, ih):
   return None
 
 
+def enhance_for_reading(pil_img):
+  """小さな文字や数字を読み取りやすく拡大・高コントラスト化する。"""
+  w, h = pil_img.size
+  scale = 3 if max(w, h) < 1600 else 2
+  up = pil_img.resize(
+      (max(1, w * scale), max(1, h * scale)), Image.Resampling.LANCZOS
+  )
+  gray = ImageOps.grayscale(up)
+  gray = ImageEnhance.Contrast(gray).enhance(1.8)
+  gray = ImageEnhance.Sharpness(gray).enhance(2.0)
+  return gray
+
+
 def extract_iv(img):
   arr = np.array(img.convert("RGB"))
   h, w = arr.shape[:2]
   card = arr[int(h * 0.65) : int(h * 0.88), int(w * 0.08) : int(w * 0.52)]
+  if card.size == 0:
+    return None
   r, g, b = (
       card[:, :, 0].astype(int),
       card[:, :, 1].astype(int),
@@ -341,6 +357,8 @@ def extract_iv(img):
   gauge = (r > 205) & ((r - b) > 65) & (g > 70) & (g < 190)
   ch, cw = card.shape[:2]
   gx1, gx2 = int(cw * 0.08), int(cw * 0.88)
+  if gx2 <= gx1:
+    return None
   g_area, gw = gauge[:, gx1:gx2], gx2 - gx1
   w_rows = np.where(
       ((r > 235) & (g > 235) & (b > 235)).mean(axis=1) > 0.5
@@ -360,77 +378,449 @@ def extract_iv(img):
   return tuple(ivs)
 
 
-def render_side_by_side_comparison(
+def build_digit_templates():
+  """0〜9のビットマップテンプレートを作成する。"""
+  raw = {
+      "0": [
+          ".#####.",
+          "##...##",
+          "##..###",
+          "##.#.##",
+          "###..##",
+          "##...##",
+          ".#####.",
+      ],
+      "1": [
+          "...##..",
+          "..###..",
+          ".####..",
+          "...##..",
+          "...##..",
+          "...##..",
+          ".######",
+      ],
+      "2": [
+          ".#####.",
+          "##...##",
+          ".....##",
+          "..####.",
+          ".##....",
+          "##.....",
+          "#######",
+      ],
+      "3": [
+          ".#####.",
+          "##...##",
+          ".....##",
+          "..####.",
+          ".....##",
+          "##...##",
+          ".#####.",
+      ],
+      "4": [
+          "....###",
+          "...####",
+          "..##.##",
+          ".##..##",
+          "#######",
+          ".....##",
+          ".....##",
+      ],
+      "5": [
+          "#######",
+          "##.....",
+          "######.",
+          ".....##",
+          ".....##",
+          "##...##",
+          ".#####.",
+      ],
+      "6": [
+          "..####.",
+          ".##....",
+          "##.....",
+          "######.",
+          "##...##",
+          "##...##",
+          ".#####.",
+      ],
+      "7": [
+          "#######",
+          ".....##",
+          "....##.",
+          "...##..",
+          "..##...",
+          "..##...",
+          "..##...",
+      ],
+      "8": [
+          ".#####.",
+          "##...##",
+          "##...##",
+          ".#####.",
+          "##...##",
+          "##...##",
+          ".#####.",
+      ],
+      "9": [
+          ".#####.",
+          "##...##",
+          "##...##",
+          ".######",
+          ".....##",
+          "....##.",
+          ".####..",
+      ],
+  }
+  templates = {}
+  for ch, grid in raw.items():
+    arr = np.array(
+        [[1.0 if c == "#" else 0.0 for c in row] for row in grid], dtype=float
+    )
+    pil_g = Image.fromarray((arr * 255).astype(np.uint8)).resize(
+        (14, 18), Image.Resampling.BILINEAR
+    )
+    templates[ch] = np.array(pil_g, dtype=float) / 255.0
+  return templates
+
+
+DIGIT_TEMPLATES = build_digit_templates()
+
+
+def recognize_number_patch(gray_patch):
+  """小さな数字領域から1〜2桁の整数を推定する。"""
+  if gray_patch.size == 0:
+    return None
+  arr = np.array(gray_patch, dtype=float)
+  thresh = np.mean([arr.min(), arr.max()])
+  mask = arr < thresh
+  if mask.sum() < 6:
+    return None
+
+  cols_has = mask.any(axis=0)
+  rows_has = mask.any(axis=1)
+  xs = np.where(cols_has)[0]
+  ys = np.where(rows_has)[0]
+  if len(xs) == 0 or len(ys) == 0:
+    return None
+
+  cropped = mask[ys[0] : ys[-1] + 1, xs[0] : xs[-1] + 1].astype(float)
+  v_proj = cropped.sum(axis=0)
+  cw = cropped.shape[1]
+  split_candidates = []
+  if cw >= 12:
+    mid_lo, mid_hi = int(cw * 0.35), int(cw * 0.65)
+    min_idx = mid_lo + int(np.argmin(v_proj[mid_lo:mid_hi]))
+    if v_proj[min_idx] <= max(1.0, cropped.shape[0] * 0.15):
+      split_candidates = [cropped[:, :min_idx], cropped[:, min_idx:]]
+
+  parts = split_candidates if split_candidates else [cropped]
+  digits = []
+  for part in parts:
+    if part.size == 0 or part.sum() < 4:
+      continue
+    p_ys = np.where(part.any(axis=1))[0]
+    p_xs = np.where(part.any(axis=0))[0]
+    if len(p_ys) == 0 or len(p_xs) == 0:
+      continue
+    sub_d = part[p_ys[0] : p_ys[-1] + 1, p_xs[0] : p_xs[-1] + 1]
+    resized = (
+        np.array(
+            Image.fromarray((sub_d * 255).astype(np.uint8)).resize(
+                (14, 18), Image.Resampling.BILINEAR
+            ),
+            dtype=float,
+        )
+        / 255.0
+    )
+
+    best_d, best_score = None, -1.0
+    for d_char, tmpl in DIGIT_TEMPLATES.items():
+      denom = math.sqrt(
+          float((resized**2).sum()) * float((tmpl**2).sum())
+      )
+      score = float((resized * tmpl).sum()) / denom if denom > 0 else 0.0
+      if score > best_score:
+        best_score = score
+        best_d = d_char
+    if best_d is not None and best_score >= 0.40:
+      digits.append(best_d)
+
+  if not digits:
+    return None
+  return int("".join(digits))
+
+
+def detect_table_blocks_and_rows(sub_arr):
+  """1〜複数個の表ブロックと、各ブロック内の行（1行〜15行程度まで可変）を自動検出する。"""
+  sh, sw = sub_arr.shape[:2]
+  if sh == 0 or sw == 0:
+    return []
+
+  # 明るい行背景が多い横帯を候補として抽出
+  row_bright = (sub_arr > 185).mean(axis=1)
+  active_y = np.where(row_bright > 0.35)[0]
+  if len(active_y) < 8:
+    return []
+
+  y_top = max(0, int(active_y[0]) - 6)
+  y_bot = min(sh, int(active_y[-1]) + 8)
+  band = sub_arr[y_top:y_bot, :]
+  bh, bw = band.shape[:2]
+
+  # 横方向に明るい列がある区間をブロックとして分割（1個〜複数個に可変）
+  col_bright = (band > 185).mean(axis=0) > 0.35
+  blocks = []
+  in_blk = False
+  start_x = 0
+  for x in range(bw):
+    if col_bright[x] and not in_blk:
+      in_blk = True
+      start_x = x
+    elif not col_bright[x] and in_blk:
+      in_blk = False
+      if x - start_x >= max(24, int(bw * 0.12)):
+        blocks.append((start_x, x))
+  if in_blk and (bw - start_x) >= max(24, int(bw * 0.12)):
+    blocks.append((start_x, bw))
+
+  if not blocks:
+    blocks = [(0, bw)]
+
+  parsed_blocks = []
+  for b_idx, (x1, x2) in enumerate(blocks):
+    blk = band[:, x1:x2]
+    b_w = blk.shape[1]
+    b_bright = (blk > 185).mean(axis=1)
+    b_rows = np.where(b_bright > 0.50)[0]
+    if len(b_rows) < 4:
+      continue
+
+    groups = []
+    cur_g = [int(b_rows[0])]
+    for r_i in b_rows[1:]:
+      if r_i <= cur_g[-1] + 2:
+        cur_g.append(int(r_i))
+      else:
+        if len(cur_g) >= 5:
+          groups.append(cur_g)
+        cur_g = [int(r_i)]
+    if len(cur_g) >= 5:
+      groups.append(cur_g)
+
+    if not groups:
+      continue
+
+    # 先頭行がヘッダ行のように見える場合は外し、1行しかなくても残す
+    data_groups = groups[1:] if len(groups) >= 2 else groups
+    block_entries = []
+    for r_idx, g_rows in enumerate(data_groups[:15]):
+      r_top, r_bot = g_rows[0], g_rows[-1] + 1
+      cell_row = blk[r_top:r_bot, :]
+      rank_num = recognize_number_patch(
+          cell_row[:, int(b_w * 0.02) : int(b_w * 0.17)]
+      )
+      atk_num = recognize_number_patch(
+          cell_row[:, int(b_w * 0.20) : int(b_w * 0.30)]
+      )
+      def_num = recognize_number_patch(
+          cell_row[:, int(b_w * 0.30) : int(b_w * 0.40)]
+      )
+      hp_num = recognize_number_patch(
+          cell_row[:, int(b_w * 0.40) : int(b_w * 0.50)]
+      )
+
+      iv_tuple = None
+      if (
+          atk_num is not None
+          and def_num is not None
+          and hp_num is not None
+          and 0 <= atk_num <= 15
+          and 0 <= def_num <= 15
+          and 0 <= hp_num <= 15
+      ):
+        iv_tuple = (atk_num, def_num, hp_num)
+
+      disp_rank = (
+          f"{rank_num}位" if rank_num is not None else f"{r_idx + 1}行目(要確認)"
+      )
+      block_entries.append({
+          "表": f"表{b_idx + 1}",
+          "行": r_idx + 1,
+          "順位": disp_rank,
+          "rank_num": rank_num if rank_num is not None else (r_idx + 1),
+          "iv": iv_tuple,
+          "iv_disp": (
+              f"{iv_tuple[0]}/{iv_tuple[1]}/{iv_tuple[2]}"
+              if iv_tuple is not None
+              else (
+                  f"{atk_num if atk_num is not None else '?'}/"
+                  f"{def_num if def_num is not None else '?'}/"
+                  f"{hp_num if hp_num is not None else '?'}"
+              )
+          ),
+      })
+
+    if block_entries:
+      parsed_blocks.append(block_entries)
+
+  return parsed_blocks
+
+
+@st.cache_data(ttl=3600)
+def parse_ref_screenshot_detailed(img_bytes):
+  """参考スクショの順位表エリアを拡大補正し、可変数の表・行数から個体値と順位を返す。"""
+  orig = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+  enhanced = enhance_for_reading(orig)
+  arr = np.array(enhanced)
+  h, w = arr.shape[:2]
+
+  # 画面中央〜上部にかけての表領域を広めに取得
+  crop_y1, crop_y2 = int(h * 0.16), int(h * 0.55)
+  table_crop = enhanced.crop((0, crop_y1, w, crop_y2))
+  buf = io.BytesIO()
+  table_crop.save(buf, format="PNG")
+  crop_png_bytes = buf.getvalue()
+
+  sub_arr = arr[crop_y1:crop_y2, :]
+  blocks = detect_table_blocks_and_rows(sub_arr)
+  entries = []
+  for blk_rows in blocks:
+    entries.extend(blk_rows)
+
+  return entries, crop_png_bytes, len(blocks)
+
+
+def compare_against_ref_entries(ref_entries, candidate_items):
+  """自分のスクショや丸数字選択の個体値を、参考スクショから抽出した行と照合する。"""
+  comparison_rows = []
+  for item in candidate_items:
+    iv = item.get("iv")
+    src_label = item.get("src", "-")
+    if not iv:
+      comparison_rows.append({
+          "対象": src_label,
+          "個体値": "未検出",
+          "参考スクショ内の順位": "拡大画像で目視確認してください",
+      })
+      continue
+
+    iv_str = f"{iv[0]}/{iv[1]}/{iv[2]}"
+    exact_matches = [
+        f"{ent['表']}：{ent['順位']}"
+        for ent in ref_entries
+        if ent.get("iv") == iv
+    ]
+
+    if exact_matches:
+      rank_result = " / ".join(exact_matches)
+    elif ref_entries:
+      rank_result = f"一致行なし（抽出{len(ref_entries)}行・拡大表と照合）"
+    else:
+      rank_result = "参考スクショを並べて比較中"
+
+    comparison_rows.append({
+        "対象": src_label,
+        "個体値": iv_str,
+        "参考スクショ内の順位": rank_result,
+    })
+
+  return comparison_rows
+
+
+def render_ref_comparison_section(
     ref_files, my_files, cur_atk, cur_def, cur_hp
 ):
   has_picked = cur_atk is not None or cur_def is not None or cur_hp is not None
   if not ref_files and not my_files and not has_picked:
     return
 
-  st.markdown("#### 🔍 参考スクショ＆選んだ個体値・スクショの見比べ")
+  st.markdown("#### 📊 参考スクショの順位表＆自分の個体値・スクショの比較")
 
-  summary_chips = []
-  if has_picked:
-    summary_chips.append(
-        f"選択中: **{cur_atk if cur_atk is not None else '?'} / "
-        f"{cur_def if cur_def is not None else '?'} / "
-        f"{cur_hp if cur_hp is not None else '?'}**"
-    )
+  candidate_items = []
   if my_files:
-    extracted_labels = []
     for f in my_files:
-      iv = extract_iv(Image.open(f))
-      extracted_labels.append(
-          f"{f.name} ({iv[0]}/{iv[1]}/{iv[2]})"
-          if iv
-          else f"{f.name} (読取?-?-?)"
-      )
-    summary_chips.append(
-        "自分のスクショ: **" + " / ".join(extracted_labels) + "**"
+      candidate_items.append({
+          "src": f"スクショ: {f.name}",
+          "iv": extract_iv(Image.open(f)),
+      })
+  if has_picked:
+    candidate_items.append({
+        "src": "丸数字選択",
+        "iv": (cur_atk, cur_def, cur_hp),
+    })
+
+  all_ref_entries = []
+  ref_crops = []
+  if ref_files:
+    for rf in ref_files:
+      ents, crop_bytes, blk_cnt = parse_ref_screenshot_detailed(rf.getvalue())
+      all_ref_entries.extend(ents)
+      ref_crops.append((rf.name, crop_bytes, blk_cnt))
+
+  comp_rows = compare_against_ref_entries(all_ref_entries, candidate_items)
+  if comp_rows:
+    st.dataframe(
+        pd.DataFrame(comp_rows), use_container_width=True, hide_index=True
     )
 
-  if summary_chips:
-    st.markdown(" / ".join(summary_chips))
+  if all_ref_entries:
+    with st.expander(
+        f"📋 参考スクショから読み取った行一覧（計{len(all_ref_entries)}行）"
+    ):
+      parsed_table = [
+          {
+              "表": e["表"],
+              "順位": e["順位"],
+              "個体値(攻/防/HP)": e["iv_disp"],
+          }
+          for e in all_ref_entries
+      ]
+      st.dataframe(
+          pd.DataFrame(parsed_table), use_container_width=True, hide_index=True
+      )
 
-  if ref_files:
-    for idx, rf in enumerate(ref_files):
-      left, right = st.columns([1.15, 1.0])
+  if ref_crops:
+    for idx, (rf_name, crop_bytes, blk_cnt) in enumerate(ref_crops):
+      left, right = st.columns([1.3, 1.0])
       with left:
         st.image(
-            Image.open(rf),
-            caption=f"参考スクショ #{idx + 1}: {rf.name}",
+            Image.open(io.BytesIO(crop_bytes)),
+            caption=f"拡大トリミング #{idx + 1}: {rf_name}（検出{blk_cnt}表）",
             use_container_width=True,
         )
       with right:
-        st.markdown("**見比べ対象**")
+        st.markdown("**見比べ対象（手持ち・選択）**")
         if has_picked:
           st.info(
-              f"丸数字選択：{cur_atk if cur_atk is not None else '?'} / "
+              f"選択個体値：**{cur_atk if cur_atk is not None else '?'} / "
               f"{cur_def if cur_def is not None else '?'} / "
-              f"{cur_hp if cur_hp is not None else '?'}"
+              f"{cur_hp if cur_hp is not None else '?'}**"
           )
         if my_files:
           for mf in my_files:
-            m_iv = extract_iv(Image.open(mf))
+            m_pil = Image.open(mf)
+            m_iv = extract_iv(m_pil)
             iv_txt = f"{m_iv[0]}/{m_iv[1]}/{m_iv[2]}" if m_iv else "未検出"
             st.image(
-                Image.open(mf),
-                caption=f"{mf.name}（推定 {iv_txt}）",
+                enhance_for_reading(m_pil),
+                caption=f"{mf.name}（高精細・推定 {iv_txt}）",
                 use_container_width=True,
             )
         elif not has_picked:
           st.caption(
-              "丸数字を選ぶか自分のスクショを追加するとここで見比べられます。"
+              "丸数字を選ぶか自分のスクショを入れると、拡大画像と並べて見比べられます。"
           )
   elif my_files:
     cols = st.columns(2 if len(my_files) > 1 else 1)
     for i, mf in enumerate(my_files):
       with cols[i % len(cols)]:
-        m_iv = extract_iv(Image.open(mf))
+        m_pil = Image.open(mf)
+        m_iv = extract_iv(m_pil)
         iv_txt = f"{m_iv[0]}/{m_iv[1]}/{m_iv[2]}" if m_iv else "未検出"
         st.image(
-            Image.open(mf),
-            caption=f"{mf.name}（推定 {iv_txt}）",
+            enhance_for_reading(m_pil),
+            caption=f"{mf.name}（高精細・推定 {iv_txt}）",
             use_container_width=True,
         )
 
@@ -562,7 +952,7 @@ with c2:
   st.button("✕", on_click=clear_url, use_container_width=True)
 
 ref_files = st.file_uploader(
-    "参考スクショ（厳選ライン・条件など・複数OK）",
+    "参考スクショ（順位表・厳選ラインなど・1枚〜複数OK）",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key=f"ref_files_{st.session_state.ref_gen}",
@@ -608,17 +998,23 @@ render_circle_iv_selector(
 qp_now = st.query_params
 cur_atk = (
     int(qp_now["atk"])
-    if "atk" in qp_now and qp_now["atk"].isdigit() and 0 <= int(qp_now["atk"]) <= 15
+    if "atk" in qp_now
+    and qp_now["atk"].isdigit()
+    and 0 <= int(qp_now["atk"]) <= 15
     else st.session_state.iv_atk
 )
 cur_def = (
     int(qp_now["def"])
-    if "def" in qp_now and qp_now["def"].isdigit() and 0 <= int(qp_now["def"]) <= 15
+    if "def" in qp_now
+    and qp_now["def"].isdigit()
+    and 0 <= int(qp_now["def"]) <= 15
     else st.session_state.iv_def
 )
 cur_hp = (
     int(qp_now["hp"])
-    if "hp" in qp_now and qp_now["hp"].isdigit() and 0 <= int(qp_now["hp"]) <= 15
+    if "hp" in qp_now
+    and qp_now["hp"].isdigit()
+    and 0 <= int(qp_now["hp"]) <= 15
     else st.session_state.iv_hp
 )
 
@@ -644,9 +1040,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
   st.session_state.iv_hp = cur_hp
   sync_qp_from_state()
 
-  if not url.startswith("http"):
-    st.error("URLを入力してください。")
-  elif not files and not has_selected_iv:
+  if not url.startswith("http") and not ref_files:
+    st.error("URLを入力するか、参考スクショを入れてください。")
+  elif not files and not has_selected_iv and not ref_files:
     st.error("画像を入れるか、こうげき・ぼうぎょ・HPを0〜15で選んでください。")
   else:
     items = [
@@ -657,128 +1053,137 @@ if st.button("一括判定する", type="primary", use_container_width=True):
           "src": "丸数字選択",
           "iv": (cur_atk, cur_def, cur_hp),
       })
-    with st.spinner("解析中..."):
-      try:
-        ua = (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
-            " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
-            " Safari/604.1"
-        )
-        soup = BeautifulSoup(
-            requests.get(url, headers={"User-Agent": ua}, timeout=15).content,
-            "html.parser",
-        )
-        raw_n, p_name, cond, cap, max_pl = extract_info(soup, url)
 
-        add_url_history(url, p_name)
-        st.session_state.last_url = url.strip()
+    if url.startswith("http"):
+      with st.spinner("解析中..."):
+        try:
+          ua = (
+              "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+              " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
+              " Safari/604.1"
+          )
+          soup = BeautifulSoup(
+              requests.get(url, headers={"User-Agent": ua}, timeout=15).content,
+              "html.parser",
+          )
+          raw_n, p_name, cond, cap, max_pl = extract_info(soup, url)
 
-        post_st, pre_n, pre_st = find_stats(raw_n)
-        rmap = parse_rank_table(soup)
-        is_9db = "9db.jp" in url
+          add_url_history(url, p_name)
+          st.session_state.last_url = url.strip()
 
-        if not rmap and not is_9db and not post_st:
-          st.warning("表が読み取れませんでした。")
-        else:
-          st.subheader(f"🔍 {p_name}")
-          if cond:
-            st.caption(f"条件：{cond}")
+          post_st, pre_n, pre_st = find_stats(raw_n)
+          rmap = parse_rank_table(soup)
+          is_9db = "9db.jp" in url
 
-          if cap and pre_st and rmap:
-            cps = []
-            for iv_k, v in rmap.items():
-              pl_num = parse_pl(v["pl"])
-              if pl_num is not None:
-                cps.append(calc_cp(*pre_st, *iv_k, pl_num))
-            if cps:
-              st.warning(
-                  f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
-                  f" {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！"
-              )
-              st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
+          if not rmap and not is_9db and not post_st:
+            st.warning("表が読み取れませんでした。")
+          elif items:
+            st.subheader(f"🔍 {p_name}")
+            if cond:
+              st.caption(f"条件：{cond}")
 
-          rows = []
-          for it in items:
-            iv = it["iv"]
-            if not iv:
-              rows.append({
-                  "元": it["src"],
-                  "個体値": "-",
-                  "順位": "-",
-                  "進化前上限": "-",
-                  "進化後CP": "-",
-              })
-              continue
-
-            ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
-            pl_num = None
-            after_cp = "-"
-            rank_disp = "-"
-
-            if iv in rmap:
-              inf = rmap[iv]
-              pl_num = parse_pl(inf["pl"])
-              after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
-              rank_disp = f"{inf['r']}位"
-            elif is_9db:
-              res_9db = query_9db_single_iv(url, *iv)
-              if res_9db:
-                pl_num = res_9db["pl"]
-                after_cp = (
-                    f"{res_9db['cp']} (PL{pl_num:g})"
-                    if pl_num is not None
-                    else res_9db["cp"]
+            if cap and pre_st and rmap:
+              cps = []
+              for iv_k, v in rmap.items():
+                pl_num = parse_pl(v["pl"])
+                if pl_num is not None:
+                  cps.append(calc_cp(*pre_st, *iv_k, pl_num))
+              if cps:
+                st.warning(
+                    f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
+                    f" {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！"
                 )
-                rank_disp = res_9db["rank_disp"]
-            else:
+                st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
+
+            rows = []
+            for it in items:
+              iv = it["iv"]
+              if not iv:
+                rows.append({
+                    "元": it["src"],
+                    "個体値": "-",
+                    "順位": "-",
+                    "進化前上限": "-",
+                    "進化後CP": "-",
+                })
+                continue
+
+              ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
+              pl_num = None
+              after_cp = "-"
+              rank_disp = "-"
+
+              if iv in rmap:
+                inf = rmap[iv]
+                pl_num = parse_pl(inf["pl"])
+                after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
+                rank_disp = f"{inf['r']}位"
+              elif is_9db:
+                res_9db = query_9db_single_iv(url, *iv)
+                if res_9db:
+                  pl_num = res_9db["pl"]
+                  after_cp = (
+                      f"{res_9db['cp']} (PL{pl_num:g})"
+                      if pl_num is not None
+                      else res_9db["cp"]
+                  )
+                  rank_disp = res_9db["rank_disp"]
+              else:
+                rows.append({
+                    "元": it["src"],
+                    "個体値": ivs,
+                    "順位": "圏外",
+                    "進化前上限": "-",
+                    "進化後CP": "-",
+                })
+                continue
+
+              if pre_st and pl_num is not None:
+                if cap and post_st:
+                  over_pl = None
+                  p_scan = 1.0
+                  while p_scan <= 51.0:
+                    if calc_cp(*post_st, *iv, p_scan) > cap:
+                      over_pl = p_scan
+                      break
+                    p_scan = round(p_scan + 0.5, 1)
+                  if over_pl is not None:
+                    limit_cp = calc_cp(*pre_st, *iv, over_pl)
+                    ps = f"CP {limit_cp}以上は超過"
+                  else:
+                    ps = f"超過なし(最大PL{max_pl:g})"
+                else:
+                  limit_cp = calc_cp(*pre_st, *iv, pl_num)
+                  ps = f"CP {limit_cp}目安"
+              else:
+                ps = f"PL {pl_num}" if pl_num is not None else "-"
+
               rows.append({
                   "元": it["src"],
                   "個体値": ivs,
-                  "順位": "圏外",
-                  "進化前上限": "-",
-                  "進化後CP": "-",
+                  "順位": rank_disp,
+                  "進化前上限": ps,
+                  "進化後CP": after_cp,
               })
-              continue
 
-            if pre_st and pl_num is not None:
-              if cap and post_st:
-                over_pl = None
-                p_scan = 1.0
-                while p_scan <= 51.0:
-                  if calc_cp(*post_st, *iv, p_scan) > cap:
-                    over_pl = p_scan
-                    break
-                  p_scan = round(p_scan + 0.5, 1)
-                if over_pl is not None:
-                  limit_cp = calc_cp(*pre_st, *iv, over_pl)
-                  ps = f"CP {limit_cp}以上は超過"
-                else:
-                  ps = f"超過なし(最大PL{max_pl:g})"
-              else:
-                limit_cp = calc_cp(*pre_st, *iv, pl_num)
-                ps = f"CP {limit_cp}目安"
-            else:
-              ps = f"PL {pl_num}" if pl_num is not None else "-"
+            st.dataframe(
+                pd.DataFrame(rows), use_container_width=True, hide_index=True
+            )
+        except Exception as e:
+          st.error(f"エラー: {e}")
 
-            rows.append({
-                "元": it["src"],
-                "個体値": ivs,
-                "順位": rank_disp,
-                "進化前上限": ps,
-                "進化後CP": after_cp,
-            })
+    render_ref_comparison_section(
+        ref_files, files, cur_atk, cur_def, cur_hp
+    )
 
-          st.dataframe(
-              pd.DataFrame(rows), use_container_width=True, hide_index=True
-          )
-          render_side_by_side_comparison(
-              ref_files, files, cur_atk, cur_def, cur_hp
-          )
-      except Exception as e:
-        st.error(f"エラー: {e}")
-
-if ref_files or files or cur_atk is not None or cur_def is not None or cur_hp is not None:
-  with st.expander("🔍 いつでも参考スクショ＆選んだ個体値・スクショを見比べる"):
-    render_side_by_side_comparison(
+if (
+    ref_files
+    or files
+    or cur_atk is not None
+    or cur_def is not None
+    or cur_hp is not None
+):
+  with st.expander("🔍 いつでも参考スクショの順位表＆自分の個体値を見比べる"):
+    render_ref_comparison_section(
         ref_files, files, cur_atk, cur_def, cur_hp
     )
