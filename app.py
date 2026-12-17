@@ -32,11 +32,36 @@ st.markdown(
         font-size: 0.92rem;
         margin-bottom: 0.6rem;
     }
+    /* 0〜15の選択を1列（横1行）に維持 */
+    [data-testid="stPills"] > div,
+    [data-testid="stPills"] [role="radiogroup"],
+    [data-testid="stButtonGroup"] > div {
+        display: flex !important;
+        flex-direction: row !important;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        gap: 0.25rem !important;
+        padding-bottom: 0.25rem !important;
+        -webkit-overflow-scrolling: touch;
+    }
+    [data-testid="stPills"] button,
+    [data-testid="stButtonGroup"] button {
+        flex: 0 0 auto !important;
+        border-radius: 999px !important;
+        min-width: 2.05rem !important;
+        width: 2.05rem !important;
+        height: 2.05rem !important;
+        min-height: 2.05rem !important;
+        padding: 0 !important;
+        font-size: 0.78rem !important;
+        font-weight: 700 !important;
+        white-space: nowrap !important;
+    }
     [data-testid="stHorizontalBlock"] {
         display: flex !important;
         flex-direction: row !important;
         flex-wrap: nowrap !important;
-        gap: 0.2rem !important;
+        gap: 0.25rem !important;
         align-items: center !important;
     }
     [data-testid="stHorizontalBlock"] > [data-testid="column"] {
@@ -46,10 +71,9 @@ st.markdown(
     }
     div.stButton > button {
         border-radius: 999px !important;
-        min-height: 2.0rem !important;
-        height: 2.0rem !important;
-        padding: 0 !important;
-        font-size: 0.8rem !important;
+        min-height: 2.1rem !important;
+        padding: 0.2rem 0.5rem !important;
+        font-size: 0.82rem !important;
         font-weight: 700 !important;
         white-space: nowrap !important;
     }
@@ -261,11 +285,39 @@ def fetch_ranks_from_url(target_url, ia, id_, ih):
   return rows[:20], matched, title_text
 
 
-def render_iv_selector(label, state_key, default_val=15):
-  if state_key not in st.session_state:
-    st.session_state[state_key] = default_val
-  cur = st.session_state[state_key]
+def init_state():
+  if "url_text" not in st.session_state:
+    st.session_state["url_text"] = "https://9db.jp/pokego/data/4357?lg=1&maxpl=50.0"
+  if "uploader_key" not in st.session_state:
+    st.session_state["uploader_key"] = 0
+  if "iv_atk" not in st.session_state:
+    st.session_state["iv_atk"] = 0
+  if "iv_def" not in st.session_state:
+    st.session_state["iv_def"] = 15
+  if "iv_hp" not in st.session_state:
+    st.session_state["iv_hp"] = 15
+  if "detected_iv" not in st.session_state:
+    st.session_state["detected_iv"] = None
 
+
+def clear_urls():
+  st.session_state["url_text"] = ""
+
+
+def clear_photos_and_all_iv():
+  st.session_state["uploader_key"] += 1
+  st.session_state["url_text"] = ""
+  st.session_state["detected_iv"] = None
+  st.session_state["iv_atk"] = 0
+  st.session_state["iv_def"] = 0
+  st.session_state["iv_hp"] = 0
+  for k in ("iv_atk_pills", "iv_def_pills", "iv_hp_pills"):
+    if k in st.session_state:
+      st.session_state[k] = 0
+
+
+def render_iv_selector_one_row(label, state_key):
+  cur = st.session_state[state_key]
   st.markdown(f"**{label}：{cur}**")
   if hasattr(st, "pills"):
     picked = st.pills(
@@ -275,49 +327,56 @@ def render_iv_selector(label, state_key, default_val=15):
         key=f"{state_key}_pills",
         label_visibility="collapsed",
     )
-    if picked is not None and picked != cur:
+    if picked is not None and int(picked) != cur:
       st.session_state[state_key] = int(picked)
       st.rerun()
   else:
-    for row_start in (0, 8):
-      cols = st.columns(8)
-      for idx, col in enumerate(cols):
-        val = row_start + idx
-        btn_label = f"●{val}" if val == cur else str(val)
-        if col.button(btn_label, key=f"{state_key}_{val}", use_container_width=True):
-          st.session_state[state_key] = val
-          st.rerun()
+    cols = st.columns(16)
+    for idx, col in enumerate(cols):
+      btn_label = f"●{idx}" if idx == cur else str(idx)
+      if col.button(btn_label, key=f"{state_key}_{idx}", use_container_width=True):
+        st.session_state[state_key] = idx
+        st.rerun()
 
 
+init_state()
 st.subheader("URL貼付 個体値順位チェッカー")
 
-url_input = st.text_input(
-    "順位ページのURLを貼り付け",
-    value="https://9db.jp/pokego/data/4357?lg=1&maxpl=50.0",
+st.text_input(
+    "順位ページのURLを貼り付け（複数ある場合は1行ずつでもOK）",
+    key="url_text",
 )
+st.button("URLを一括削除", on_click=clear_urls, use_container_width=True)
 
 uploaded_files = st.file_uploader(
-    "個体値スクショ（任意・自動読み取り用）",
+    "個体値スクショをアップロード",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
+    key=f"uploader_{st.session_state['uploader_key']}",
+)
+st.button(
+    "写真を一括削除（URL・個体値も一緒に消す）",
+    on_click=clear_photos_and_all_iv,
+    use_container_width=True,
 )
 
-if "iv_atk" not in st.session_state:
-  st.session_state["iv_atk"] = 0
-if "iv_def" not in st.session_state:
-  st.session_state["iv_def"] = 15
-if "iv_hp" not in st.session_state:
-  st.session_state["iv_hp"] = 15
-
-detected_summary = None
 if uploaded_files:
   first_img = Image.open(uploaded_files[0])
   detected = extract_iv(first_img)
-  if detected:
-    detected_summary = f"{detected[0]}/{detected[1]}/{detected[2]}"
-    if st.button("スクショの自動読み取り値を反映する", use_container_width=True):
-      st.session_state["iv_atk"], st.session_state["iv_def"], st.session_state["iv_hp"] = detected
-      st.rerun()
+  st.session_state["detected_iv"] = detected
+else:
+  st.session_state["detected_iv"] = None
+
+detected = st.session_state["detected_iv"]
+detected_summary = f"{detected[0]}/{detected[1]}/{detected[2]}" if detected else None
+
+if detected:
+  if st.button("スクショの自動読み取り値を反映する", use_container_width=True):
+    st.session_state["iv_atk"], st.session_state["iv_def"], st.session_state["iv_hp"] = detected
+    for k, v in zip(("iv_atk_pills", "iv_def_pills", "iv_hp_pills"), detected):
+      if k in st.session_state:
+        st.session_state[k] = v
+    st.rerun()
 
 st.markdown(
     f'<div class="iv-badge">選択中：{st.session_state["iv_atk"]}/{st.session_state["iv_def"]}/{st.session_state["iv_hp"]}'
@@ -326,9 +385,9 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-render_iv_selector("こうげき", "iv_atk", 0)
-render_iv_selector("ぼうぎょ", "iv_def", 15)
-render_iv_selector("HP", "iv_hp", 15)
+render_iv_selector_one_row("こうげき", "iv_atk")
+render_iv_selector_one_row("ぼうぎょ", "iv_def")
+render_iv_selector_one_row("HP", "iv_hp")
 
 poke_name = st.text_input("ポケモン名（CP計算・進化前CP計算用・任意）", value="")
 league_choice = st.selectbox(
@@ -355,7 +414,7 @@ if st.button("URLから順位を確認する", type="primary", use_container_wid
   )
   _, lg_code, cap = league_choice
   _, max_pl_val = max_pl_choice
-  final_url = normalize_url(url_input, lg_code=lg_code, max_pl=max_pl_val)
+  final_url = normalize_url(st.session_state["url_text"], lg_code=lg_code, max_pl=max_pl_val)
 
   if not final_url:
     st.warning("URLを入力してください。")
