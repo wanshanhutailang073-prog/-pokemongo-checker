@@ -426,7 +426,7 @@ def compare_against_ref_entries(candidate_items, manual_rank_map):
     if iv in manual_rank_map:
       rank_result = manual_rank_map[iv]
     else:
-      rank_result = "拡大表と照合（必要なら下の順位メモに入力）"
+      rank_result = "拡大表と照合（必要なら上の順位メモに入力）"
 
     comparison_rows.append({
         "対象": src_label,
@@ -438,7 +438,7 @@ def compare_against_ref_entries(candidate_items, manual_rank_map):
 
 
 def render_ref_comparison_section(
-    ref_files, my_files, cur_atk, cur_def, cur_hp
+    ref_files, my_files, cur_atk, cur_def, cur_hp, key_suffix="main"
 ):
   has_picked = cur_atk is not None or cur_def is not None or cur_hp is not None
   if not ref_files and not my_files and not has_picked:
@@ -447,11 +447,13 @@ def render_ref_comparison_section(
   st.markdown("#### 📊 参考スクショの順位表＆自分の個体値・スクショの比較")
 
   if ref_files:
-    st.text_input(
+    note_val = st.text_input(
         "参考スクショの順位メモ（任意・例: 2/15/11: 表2 4位, 2/15/12: 表1 1位）",
-        key="ref_iv_rank_note",
+        value=st.session_state.ref_iv_rank_note,
+        key=f"ref_iv_rank_note_{key_suffix}",
         placeholder="例: 2/15/11: 表2 4位, 2/15/12: 表1 1位",
     )
+    st.session_state.ref_iv_rank_note = note_val
 
   manual_rank_map = parse_manual_rank_entries(st.session_state.ref_iv_rank_note)
 
@@ -890,7 +892,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
           st.error(f"エラー: {e}")
 
     render_ref_comparison_section(
-        ref_files, files, cur_atk, cur_def, cur_hp
+        ref_files, files, cur_atk, cur_def, cur_hp, key_suffix="result"
     )
 
 if (
@@ -902,5 +904,5 @@ if (
 ):
   with st.expander("🔍 いつでも参考スクショの順位表＆自分の個体値を見比べる"):
     render_ref_comparison_section(
-        ref_files, files, cur_atk, cur_def, cur_hp
+        ref_files, files, cur_atk, cur_def, cur_hp, key_suffix="expander"
     )
