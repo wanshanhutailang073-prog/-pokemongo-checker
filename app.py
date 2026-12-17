@@ -100,11 +100,6 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
   )
 
 
-def parse_pl(pl_val):
-  m = re.search(r"\d+(?:\.\d+)?", str(pl_val))
-  return float(m.group()) if m else None
-
-
 def parse_int(val):
   m = re.search(r"\d+", str(val))
   return int(m.group()) if m else None
@@ -260,4 +255,155 @@ def fetch_ranks_from_url(target_url, ia, id_, ih):
             "CP": cp_v,
         }
         rows.append(item)
-        if (a_v, d_v, h_v) == (ia, id_, ih)
+        if (a_v, d_v, h_v) == (ia, id_, ih) and matched is None:
+          matched = item
+
+  return rows[:20], matched, title_text
+
+
+def render_iv_selector(label, state_key, default_val=15):
+  if state_key not in st.session_state:
+    st.session_state[state_key] = default_val
+  cur = st.session_state[state_key]
+
+  st.markdown(f"**{label}：{cur}**")
+  if hasattr(st, "pills"):
+    picked = st.pills(
+        label=f"{label}の個体値",
+        options=list(range(16)),
+        default=cur,
+        key=f"{state_key}_pills",
+        label_visibility="collapsed",
+    )
+    if picked is not None and picked != cur:
+      st.session_state[state_key] = int(picked)
+      st.rerun()
+  else:
+    for row_start in (0, 8):
+      cols = st.columns(8)
+      for idx, col in enumerate(cols):
+        val = row_start + idx
+        btn_label = f"●{val}" if val == cur else str(val)
+        if col.button(btn_label, key=f"{state_key}_{val}", use_container_width=True):
+          st.session_state[state_key] = val
+          st.rerun()
+
+
+st.subheader("URL貼付 個体値順位チェッカー")
+
+url_input = st.text_input(
+    "順位ページのURLを貼り付け",
+    value="https://9db.jp/pokego/data/4357?lg=1&maxpl=50.0",
+)
+
+uploaded_files = st.file_uploader(
+    "個体値スクショ（任意・自動読み取り用）",
+    type=["png", "jpg", "jpeg", "webp"],
+    accept_multiple_files=True,
+)
+
+if "iv_atk" not in st.session_state:
+  st.session_state["iv_atk"] = 0
+if "iv_def" not in st.session_state:
+  st.session_state["iv_def"] = 15
+if "iv_hp" not in st.session_state:
+  st.session_state["iv_hp"] = 15
+
+detected_summary = None
+if uploaded_files:
+  first_img = Image.open(uploaded_files[0])
+  detected = extract_iv(first_img)
+  if detected:
+    detected_summary = f"{detected[0]}/{detected[1]}/{detected[2]}"
+    if st.button("スクショの自動読み取り値を反映する", use_container_width=True):
+      st.session_state["iv_atk"], st.session_state["iv_def"], st.session_state["iv_hp"] = detected
+      st.rerun()
+
+st.markdown(
+    f'<div class="iv-badge">選択中：{st.session_state["iv_atk"]}/{st.session_state["iv_def"]}/{st.session_state["iv_hp"]}'
+    + (f"（スクショ推定：{detected_summary}）" if detected_summary else "")
+    + "</div>",
+    unsafe_allow_html=True,
+)
+
+render_iv_selector("こうげき", "iv_atk", 0)
+render_iv_selector("ぼうぎょ", "iv_def", 15)
+render_iv_selector("HP", "iv_hp", 15)
+
+poke_name = st.text_input("ポケモン名（CP計算・進化前CP計算用・任意）", value="")
+league_choice = st.selectbox(
+    "リーグ（URLのlgを上書きしない場合はそのまま）",
+    [
+        ("URLのまま", None, None),
+        ("スーパーリーグ（CP1500）", "1", 1500),
+        ("ハイパーリーグ（CP2500）", "2", 2500),
+        ("マスターリーグ（CP無制限）", "3", None),
+    ],
+    format_func=lambda x: x[0],
+)
+max_pl_choice = st.selectbox(
+    "最大PL（URLのmaxplを上書きしない場合はそのまま）",
+    [("URLのまま", None), ("40.0", 40.0), ("50.0", 50.0), ("51.0", 51.0)],
+    format_func=lambda x: x[0],
+)
+
+if st.button("URLから順位を確認する", type="primary", use_container_width=True):
+  ia, id_, ih = (
+      st.session_state["iv_atk"],
+      st.session_state["iv_def"],
+      st.session_state["iv_hp"],
+  )
+  _, lg_code, cap = league_choice
+  _, max_pl_val = max_pl_choice
+  final_url = normalize_url(url_input, lg_code=lg_code, max_pl=max_pl_val)
+
+  if not final_url:
+    st.warning("URLを入力してください。")
+  else:
+    rows, matched, page_info = fetch_ranks_from_url(final_url, ia, id_, ih)
+    st.markdown(f"### 判定結果（個体値 {ia}/{id_}/{ih}）")
+    if page_info:
+      st.caption(f"対象ページ：{page_info}")
+
+    if matched:
+      st.success(
+          f"選択個体値 **{ia}/{id_}/{ih}** の順位：**{matched['順位']}**（PL:"
+          f" {matched['PL']} / CP: {matched['CP']}）"
+      )
+    elif rows:
+      st.info(
+          f"上位表示行の中に {ia}/{id_}/{ih} の完全一致行はありませんでした（下の表を確認してください）。"
+      )
+    else:
+      st.warning(
+          "表データを取得できませんでした。URLの形式やページ構造を確認してください。"
+      )
+
+    if poke_name.strip():
+      post_st, pre_n, pre_st = find_stats(poke_name.strip())
+      if post_st and max_pl_val:
+        ba, bd, bh = post_st
+        best_pl, best_cp, best_sp = None, None, -1.0
+        p = 1.0
+        while p <= max_pl_val:
+          cp = calc_cp(ba, bd, bh, ia, id_, ih, p)
+          if cap is None or cp <= cap:
+            cpm = get_cpm(p)
+            sp = ((ba + ia) * cpm) * ((bd + id_) * cpm) * ((bh + ih) * cpm)
+            if sp > best_sp:
+              best_sp = sp
+              best_pl = p
+              best_cp = cp
+          else:
+            break
+          p = round(p + 0.5, 1)
+        if best_pl is not None:
+          msg = f"{poke_name.strip()} 育成目安：最大CP **{best_cp}**（PL **{best_pl}**）"
+          if pre_st:
+            pre_cp = calc_cp(*pre_st, ia, id_, ih, best_pl)
+            msg += f" / 進化前（{pre_n}）同PL換算CP：**{pre_cp}**"
+          st.info(msg)
+
+    if rows:
+      st.markdown("**取得した順位一覧**")
+      st.dataframe(pd.DataFrame(rows), use_container_width=True, hide_index=True)
