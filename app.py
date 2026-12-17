@@ -4,11 +4,10 @@ from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 import numpy as np
-import pandas as pd
 from PIL import Image
+import pandas as pd
 import requests
 import streamlit as st
-import streamlit.components.v1 as components
 
 st.set_page_config(page_title="個体値一括チェッカー", layout="centered")
 
@@ -16,86 +15,33 @@ st.markdown(
     """
     <style>
     .block-container {
-        padding-top: 2.2rem;
+        padding-top: 1.4rem;
         padding-bottom: 2.2rem;
-        padding-left: 0.65rem;
-        padding-right: 0.65rem;
+        padding-left: 0.7rem;
+        padding-right: 0.7rem;
+        max-width: 560px;
+    }
+    div.stButton > button {
+        border-radius: 999px;
+        min-height: 2.1rem;
+        padding: 0.15rem 0.25rem;
+        font-weight: 700;
+    }
+    .iv-badge {
+        display: inline-block;
+        background: #eef2ff;
+        color: #1e3a8a;
+        border: 1px solid #c7d2fe;
+        border-radius: 999px;
+        padding: 0.25rem 0.75rem;
+        font-weight: 700;
+        font-size: 0.92rem;
+        margin-bottom: 0.6rem;
     }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-if "url_input" not in st.session_state:
-  st.session_state.url_input = ""
-if "url_history" not in st.session_state:
-  st.session_state.url_history = []
-if "input_gen" not in st.session_state:
-  st.session_state.input_gen = 0
-if "last_url" not in st.session_state:
-  st.session_state.last_url = ""
-if "history_picker" not in st.session_state:
-  st.session_state.history_picker = ""
-
-qp = st.query_params
-for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
-  if sk not in st.session_state:
-    if k in qp and qp[k].isdigit() and 0 <= int(qp[k]) <= 15:
-      st.session_state[sk] = int(qp[k])
-    else:
-      st.session_state[sk] = None
-
-
-def sync_qp_from_state():
-  for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
-    v = st.session_state.get(sk)
-    if v is not None:
-      st.query_params[k] = str(v)
-    elif k in st.query_params:
-      del st.query_params[k]
-
-
-def reset_inputs():
-  st.session_state.input_gen += 1
-  st.session_state.iv_atk = None
-  st.session_state.iv_def = None
-  st.session_state.iv_hp = None
-  for k in ("atk", "def", "hp"):
-    if k in st.query_params:
-      del st.query_params[k]
-
-
-def on_url_change():
-  new_url = st.session_state.url_input.strip()
-  if new_url != st.session_state.last_url:
-    st.session_state.last_url = new_url
-    reset_inputs()
-
-
-def clear_url():
-  st.session_state.url_input = ""
-  st.session_state.last_url = ""
-  reset_inputs()
-
-
-def on_history_pick():
-  picked = st.session_state.get("history_picker", "")
-  if picked and picked != st.session_state.url_input:
-    st.session_state.url_input = picked
-    st.session_state.last_url = picked
-    reset_inputs()
-  st.session_state.history_picker = ""
-
-
-def add_url_history(u, label):
-  u = u.strip()
-  if not u.startswith("http"):
-    return
-  disp = label.strip() if label and label.strip() else u
-  hist = [x for x in st.session_state.url_history if x["url"] != u]
-  hist.insert(0, {"url": u, "label": disp})
-  st.session_state.url_history = hist[:25]
-
 
 CPM = {
     1: 0.094,
@@ -216,466 +162,181 @@ def find_stats(jp_name):
   return post_st, pre_n, pre_st
 
 
-def extract_info(soup, url):
-  name, cond = "", ""
-  for tag in [soup.find("h1"), soup.find("h2"), soup.title]:
-    if not tag:
-      continue
-    t = tag.get_text(" ", strip=True)
-    if "の個体値" in t:
-      name = t.split("の個体値")[0].strip()
-      break
-    m = re.search(
-        r"([^\s（(【]+)\s*[（(](?:スーパー|ハイパー|マスター|リトル)", t
-    )
-    if m:
-      name = m.group(1).strip()
-      break
+def extract_iv(img):
+  arr = np.array(img.convert("RGB"))
+  h, w = arr.shape[:2]
+  card = arr[int(h * 0.62) : int(h * 0.88), int(w * 0.04) : int(w * 0.56)]
+  if card.size == 0:
+    return None
+  r = card[:, :, 0].astype(int)
+  g = card[:, :, 1].astype(int)
+  b = card[:, :, 2].astype(int)
 
-  if not name:
-    sel = soup.find("select", {"id": "id"}) or soup.find(
-        "select", {"name": "id"}
-    )
-    if sel and sel.find("option", selected=True):
-      name = sel.find("option", selected=True).get_text(strip=True)
+  gauge = (r > 195) & ((r - b) > 55) & (g > 65) & (g < 200)
+  ch, cw = card.shape[:2]
+  gx1, gx2 = int(cw * 0.05), int(cw * 0.92)
+  if gx2 <= gx1:
+    return None
+  g_area = gauge[:, gx1:gx2]
+  gw = gx2 - gx1
 
-  full_text = soup.get_text("\n", strip=True)
-  m_cond = re.search(r"(【(?:与ダメ|被ダメ)条件】[^\n]+)", full_text)
-  if m_cond:
-    cond = m_cond.group(1).strip()
+  w_rows = np.where(((r > 220) & (g > 220) & (b > 220)).mean(axis=1) > 0.45)[0]
+  if len(w_rows) >= 20 and (w_rows[-1] - w_rows[0]) >= 40:
+    top_y, card_h = int(w_rows[0]), int(w_rows[-1] - w_rows[0])
   else:
-    for h3 in soup.find_all("h3"):
-      t = h3.get_text(strip=True)
-      if (
-          t
-          and "ステータスで絞り込み" not in t
-          and "個体値ランク" not in t
-      ):
-        cond = t
-        break
+    top_y, card_h = 0, ch
 
-  qs = parse_qs(urlparse(url).query)
-  lc = qs.get("lg", [""])[0]
-  lg = {"1": "スーパー", "2": "ハイパー", "3": "マスター", "0": "リトル"}.get(
-      lc, ""
-  )
-  cap = {"1": 1500, "2": 2500, "0": 500}.get(lc, None)
-  max_pl = parse_pl(qs.get("maxpl", ["50"])[0]) or 50.0
-  rn = name or f"ID:{qs.get('id', ['不明'])[0]}"
-  return rn, (f"{rn}（{lg}）" if lg else rn), cond, cap, max_pl
-
-
-def parse_rank_table(soup):
-  rmap = {}
-  for tr in soup.find_all("tr"):
-    tds = [td.get_text(strip=True) for td in tr.find_all(["td", "th"])]
-    if len(tds) < 6:
-      continue
-    r_num = parse_int(tds[0])
-    if r_num is None or r_num <= 0 or not re.fullmatch(r"\d+\s*位?", tds[0]):
-      continue
-    if not (tds[1].isdigit() and tds[2].isdigit() and tds[3].isdigit()):
-      continue
-    ia, id_, ih = int(tds[1]), int(tds[2]), int(tds[3])
-    if not (0 <= ia <= 15 and 0 <= id_ <= 15 and 0 <= ih <= 15):
-      continue
-    k = (ia, id_, ih)
-    if k not in rmap:
-      rmap[k] = {"r": r_num, "pl": tds[4], "cp": tds[5]}
-  return rmap
+  ivs = []
+  for br in [0.31, 0.58, 0.85]:
+    yc = int(top_y + card_h * br)
+    band = g_area[max(0, yc - 3) : min(ch, yc + 4), :]
+    xs = np.where(band.any(axis=0))[0] if band.size else np.array([])
+    if len(xs) == 0:
+      ivs.append(0)
+    else:
+      val = int(round((xs[-1] / max(1, gw - 1)) * 15))
+      ivs.append(max(0, min(15, val)))
+  return tuple(ivs)
 
 
 @st.cache_data(ttl=3600)
-def query_9db_single_iv(base_url, ia, id_, ih):
-  parsed = urlparse(base_url)
-  qs = parse_qs(parsed.query, keep_blank_values=True)
-  qs["atk"] = [str(ia)]
-  qs["def"] = [str(id_)]
-  qs["hp"] = [str(ih)]
-  new_query = urlencode(qs, doseq=True)
-  target_url = urlunparse(parsed._replace(query=new_query))
-
+def fetch_9db_top_ranks(poke_name, lg_code, max_pl):
   ua = (
       "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
       " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
       " Safari/604.1"
   )
-  soup = BeautifulSoup(
-      requests.get(target_url, headers={"User-Agent": ua}, timeout=15).content,
-      "html.parser",
-  )
+  params = {"lg": lg_code, "maxpl": str(max_pl)}
+  search_url = "https://9db.jp/pokego/data/4357?" + urlencode(params)
+  try:
+    resp = requests.get(search_url, headers={"User-Agent": ua}, timeout=15)
+    soup = BeautifulSoup(resp.content, "html.parser")
+  except Exception:
+    return []
 
-  iv_str = f"{ia}/{id_}/{ih}"
+  results = []
   for tr in soup.find_all("tr"):
     tds = [td.get_text(" ", strip=True) for td in tr.find_all(["td", "th"])]
-    if len(tds) >= 4 and tds[0].replace(" ", "") == iv_str:
-      m_pl = re.search(r"PL\s*(\d+(?:\.\d+)?)", tds[1])
-      m_cp = re.search(r"CP\s*(\d+)", tds[1])
-      pl_val = float(m_pl.group(1)) if m_pl else None
-      cp_str = f"CP{m_cp.group(1)}" if m_cp else tds[1]
-      rank_str = tds[3]
-      return {
-          "rank_disp": rank_str,
-          "pl": pl_val,
-          "cp": cp_str,
-          "in_cond": "位" in rank_str,
-      }
-  return None
+    if len(tds) >= 6:
+      r_num = parse_int(tds[0])
+      if (
+          r_num
+          and r_num <= 10
+          and tds[1].isdigit()
+          and tds[2].isdigit()
+          and tds[3].isdigit()
+      ):
+        results.append({
+            "順位": f"{r_num}位",
+            "個体値": f"{tds[1]}/{tds[2]}/{tds[3]}",
+            "PL": tds[4],
+            "CP": tds[5],
+        })
+  return results
 
 
-def extract_iv(img):
-  arr = np.array(img.convert("RGB"))
-  h, w = arr.shape[:2]
-  card = arr[int(h * 0.65) : int(h * 0.88), int(w * 0.08) : int(w * 0.52)]
-  r, g, b = (
-      card[:, :, 0].astype(int),
-      card[:, :, 1].astype(int),
-      card[:, :, 2].astype(int),
-  )
-  gauge = (r > 205) & ((r - b) > 65) & (g > 70) & (g < 190)
-  ch, cw = card.shape[:2]
-  gx1, gx2 = int(cw * 0.08), int(cw * 0.88)
-  g_area, gw = gauge[:, gx1:gx2], gx2 - gx1
-  w_rows = np.where(
-      ((r > 235) & (g > 235) & (b > 235)).mean(axis=1) > 0.5
-  )[0]
-  if len(w_rows) < 20 or (w_rows[-1] - w_rows[0]) < 50:
-    return None
-  top_y, card_h = w_rows[0], w_rows[-1] - w_rows[0]
-  ivs = []
-  for br in [0.31, 0.58, 0.85]:
-    yc = int(top_y + card_h * br)
-    xs = np.where(g_area[max(0, yc - 2) : min(ch, yc + 3), :].any(axis=0))[0]
-    ivs.append(
-        0
-        if (len(xs) == 0 or xs[0] > gw * 0.15)
-        else max(0, min(15, int(round((xs[-1] / gw) * 15))))
-    )
-  return tuple(ivs)
-
-
-def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
-  atk_js = "null" if atk_v is None else str(atk_v)
-  def_js = "null" if def_v is None else str(def_v)
-  hp_js = "null" if hp_v is None else str(hp_v)
-
-  html = f"""
-  <div id="iv-picker-{gen_num}" style="font-family: -apple-system, BlinkMacSystemFont, sans-serif; color: inherit; padding-bottom: 6px;">
-    <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px;">
-      選択中：<span id="iv-summary">
-        {(str(atk_v) if atk_v is not None else "?")} /
-        {(str(def_v) if def_v is not None else "?")} /
-        {(str(hp_v) if hp_v is not None else "?")}
-      </span>
-    </div>
-    <div id="rows-container"></div>
-  </div>
-
-  <script>
-  (function() {{
-    const state = {{
-      atk: {atk_js},
-      def: {def_js},
-      hp: {hp_js}
-    }};
-    const rowsDef = [
-      {{ key: "atk", label: "こうげき" }},
-      {{ key: "def", label: "ぼうぎょ" }},
-      {{ key: "hp",  label: "HP" }}
-    ];
-
-    const container = document.getElementById("rows-container");
-    const summary = document.getElementById("iv-summary");
-
-    function updateUrlParams() {{
-      try {{
-        const url = new URL(window.parent.location.href);
-        ["atk", "def", "hp"].forEach(k => {{
-          if (state[k] !== null && state[k] !== undefined) {{
-            url.searchParams.set(k, String(state[k]));
-          }} else {{
-            url.searchParams.delete(k);
-          }}
-        }});
-        window.parent.history.replaceState({{}}, "", url.toString());
-      }} catch (e) {{}}
-    }}
-
-    function render() {{
-      summary.textContent =
-        (state.atk !== null ? state.atk : "?") + " / " +
-        (state.def !== null ? state.def : "?") + " / " +
-        (state.hp  !== null ? state.hp  : "?");
-
-      container.innerHTML = "";
-      rowsDef.forEach(r => {{
-        const rowWrap = document.createElement("div");
-        rowWrap.style.marginBottom = "10px";
-
-        const lbl = document.createElement("div");
-        lbl.textContent = r.label;
-        lbl.style.fontSize = "12px";
-        lbl.style.fontWeight = "600";
-        lbl.style.marginBottom = "5px";
-        lbl.style.opacity = "0.9";
-        rowWrap.appendChild(lbl);
-
-        const strip = document.createElement("div");
-        strip.style.display = "flex";
-        strip.style.gap = "3px";
-        strip.style.padding = "2px 0";
-        strip.style.alignItems = "center";
-
-        for (let n = 0; n <= 15; n++) {{
-          const selected = (state[r.key] === n);
-          const btn = document.createElement("button");
-          btn.type = "button";
-          btn.textContent = String(n);
-          btn.style.flex = "1 1 0";
-          btn.style.minWidth = "0";
-          btn.style.height = "22px";
-          btn.style.borderRadius = "999px";
-          btn.style.border = selected ? "1.5px solid #c94a4a" : "1px solid rgba(150,150,150,0.4)";
-          btn.style.background = selected ? "#e56b6f" : "rgba(229,107,111,0.28)";
-          btn.style.color = selected ? "#ffffff" : "inherit";
-          btn.style.fontSize = "11px";
-          btn.style.fontWeight = selected ? "800" : "600";
-          btn.style.padding = "0";
-          btn.style.cursor = "pointer";
-          btn.style.lineHeight = "20px";
-          btn.style.textAlign = "center";
-
-          btn.addEventListener("click", () => {{
-            state[r.key] = (state[r.key] === n) ? null : n;
-            updateUrlParams();
-            render();
-          }});
-
-          strip.appendChild(btn);
-        }}
-
-        rowWrap.appendChild(strip);
-        container.appendChild(rowWrap);
-      }});
-    }}
-
-    render();
-  }})();
-  </script>
-  """
-  components.html(html, height=220, scrolling=False)
+def render_iv_selector(label, state_key, default_val=15):
+  if state_key not in st.session_state:
+    st.session_state[state_key] = default_val
+  cur = st.session_state[state_key]
+  st.markdown(f"**{label}：{cur}**")
+  for row_start in (0, 8):
+    cols = st.columns(8)
+    for idx, col in enumerate(cols):
+      val = row_start + idx
+      btn_label = f"・{val}・" if val == cur else str(val)
+      if col.button(btn_label, key=f"{state_key}_{val}", use_container_width=True):
+        st.session_state[state_key] = val
+        st.rerun()
 
 
 st.subheader("個体値一括チェッカー")
 
-c1, c2 = st.columns([6, 1])
-with c1:
-  url = st.text_input(
-      "URL",
-      key="url_input",
-      on_change=on_url_change,
-      placeholder="URLを貼り付け",
-      label_visibility="collapsed",
-  )
-with c2:
-  st.button("✕", on_click=clear_url, use_container_width=True)
-
-if st.session_state.url_history:
-  hist_map = {
-      item["url"]: item["label"] for item in st.session_state.url_history
-  }
-  hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
-  st.selectbox(
-      "🕒 使ったURLの履歴",
-      options=hist_urls,
-      key="history_picker",
-      on_change=on_history_pick,
-      format_func=lambda u: (
-          "履歴からポケモンを選ぶ..." if u == "" else hist_map.get(u, u)
-      ),
-      label_visibility="collapsed",
-  )
-
-gen = st.session_state.input_gen
-files = st.file_uploader(
-    "スクショ画像（複数OK）",
-    type=["png", "jpg", "jpeg"],
+uploaded_files = st.file_uploader(
+    "個体値スクショをアップロード（複数可）",
+    type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
-    key=f"files_{gen}",
 )
 
-render_circle_iv_selector(
-    st.session_state.iv_atk,
-    st.session_state.iv_def,
-    st.session_state.iv_hp,
-    gen,
+if "iv_atk" not in st.session_state:
+  st.session_state["iv_atk"] = 15
+if "iv_def" not in st.session_state:
+  st.session_state["iv_def"] = 15
+if "iv_hp" not in st.session_state:
+  st.session_state["iv_hp"] = 15
+
+detected_summary = None
+if uploaded_files:
+  first_img = Image.open(uploaded_files[0])
+  detected = extract_iv(first_img)
+  if detected:
+    detected_summary = f"{detected[0]}/{detected[1]}/{detected[2]}"
+    if st.button("1枚目の自動読み取り値を反映する", use_container_width=True):
+      st.session_state["iv_atk"], st.session_state["iv_def"], st.session_state["iv_hp"] = detected
+      st.rerun()
+
+st.markdown(
+    f'<div class="iv-badge">選択中：{st.session_state["iv_atk"]}/{st.session_state["iv_def"]}/{st.session_state["iv_hp"]}'
+    + (f"（自動推定：{detected_summary}）" if detected_summary else "")
+    + "</div>",
+    unsafe_allow_html=True,
 )
 
-qp_now = st.query_params
-cur_atk = (
-    int(qp_now["atk"])
-    if "atk" in qp_now and qp_now["atk"].isdigit() and 0 <= int(qp_now["atk"]) <= 15
-    else st.session_state.iv_atk
-)
-cur_def = (
-    int(qp_now["def"])
-    if "def" in qp_now and qp_now["def"].isdigit() and 0 <= int(qp_now["def"]) <= 15
-    else st.session_state.iv_def
-)
-cur_hp = (
-    int(qp_now["hp"])
-    if "hp" in qp_now and qp_now["hp"].isdigit() and 0 <= int(qp_now["hp"]) <= 15
-    else st.session_state.iv_hp
-)
+render_iv_selector("こうげき", "iv_atk", 15)
+render_iv_selector("ぼうぎょ", "iv_def", 15)
+render_iv_selector("HP", "iv_hp", 15)
 
-has_selected_iv = (
-    cur_atk is not None and cur_def is not None and cur_hp is not None
+poke_name = st.text_input("ポケモン名（例：メルタン、ウッウ、ピクシー）", value="メルタン")
+league_choice = st.selectbox(
+    "リーグ",
+    [
+        ("スーパーリーグ（CP1500）", "1", 1500),
+        ("ハイパーリーグ（CP2500）", "2", 2500),
+        ("マスターリーグ（CP無制限）", "3", None),
+    ],
+    format_func=lambda x: x[0],
 )
-has_any_iv_touch = (
-    cur_atk is not None or cur_def is not None or cur_hp is not None
-)
-
-if files or has_any_iv_touch:
-  st.button(
-      "🧹 クリア",
-      on_click=reset_inputs,
-      use_container_width=True,
-  )
-
-st.write("")
+max_pl = st.select_slider("最大PL", options=[40.0, 50.0, 51.0], value=50.0)
 
 if st.button("一括判定する", type="primary", use_container_width=True):
-  st.session_state.iv_atk = cur_atk
-  st.session_state.iv_def = cur_def
-  st.session_state.iv_hp = cur_hp
-  sync_qp_from_state()
+  ia, id_, ih = (
+      st.session_state["iv_atk"],
+      st.session_state["iv_def"],
+      st.session_state["iv_hp"],
+  )
+  _, lg_code, cap = league_choice
+  post_st, pre_n, pre_st = find_stats(poke_name)
 
-  if not url.startswith("http"):
-    st.error("URLを入力してください。")
-  elif not files and not has_selected_iv:
-    st.error("画像を入れるか、こうげき・ぼうぎょ・HPを0〜15で選んでください。")
+  st.markdown(f"### 判定結果：{poke_name}（個体値 {ia}/{id_}/{ih}）")
+  if post_st:
+    ba, bd, bh = post_st
+    best_pl, best_cp, best_sp = None, None, -1.0
+    p = 1.0
+    while p <= max_pl:
+      cp = calc_cp(ba, bd, bh, ia, id_, ih, p)
+      if cap is None or cp <= cap:
+        cpm = get_cpm(p)
+        sp = ((ba + ia) * cpm) * ((bd + id_) * cpm) * ((bh + ih) * cpm)
+        if sp > best_sp:
+          best_sp = sp
+          best_pl = p
+          best_cp = cp
+      else:
+        break
+      p = round(p + 0.5, 1)
+
+    if best_pl is not None:
+      info_text = f"最大育成CP：**{best_cp}**（PL **{best_pl}**）"
+      if pre_st:
+        pre_cp = calc_cp(*pre_st, ia, id_, ih, best_pl)
+        info_text += f" / 進化前（{pre_n}）同PL換算CP：**{pre_cp}**"
+      st.success(info_text)
+    else:
+      st.warning("CP上限内で育成可能なPLが見つかりませんでした。")
   else:
-    items = [
-        {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
-    ]
-    if has_selected_iv:
-      items.append({
-          "src": "丸数字選択",
-          "iv": (cur_atk, cur_def, cur_hp),
-      })
-    with st.spinner("解析中..."):
-      try:
-        ua = (
-            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
-            " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
-            " Safari/604.1"
-        )
-        soup = BeautifulSoup(
-            requests.get(url, headers={"User-Agent": ua}, timeout=15).content,
-            "html.parser",
-        )
-        raw_n, p_name, cond, cap, max_pl = extract_info(soup, url)
+    st.info("種族値DBに一致しないため、そのまま丸ボタン選択の個体値で判定できます。")
 
-        add_url_history(url, p_name)
-        st.session_state.last_url = url.strip()
-
-        post_st, pre_n, pre_st = find_stats(raw_n)
-        rmap = parse_rank_table(soup)
-        is_9db = "9db.jp" in url
-
-        if not rmap and not is_9db and not post_st:
-          st.warning("表が読み取れませんでした。")
-        else:
-          st.subheader(f"🔍 {p_name}")
-          if cond:
-            st.caption(f"条件：{cond}")
-
-          if cap and pre_st and rmap:
-            cps = []
-            for iv_k, v in rmap.items():
-              pl_num = parse_pl(v["pl"])
-              if pl_num is not None:
-                cps.append(calc_cp(*pre_st, *iv_k, pl_num))
-            if cps:
-              st.warning(
-                  f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
-                  f" {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！"
-              )
-              st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
-
-          rows = []
-          for it in items:
-            iv = it["iv"]
-            if not iv:
-              rows.append({
-                  "元": it["src"],
-                  "個体値": "-",
-                  "順位": "-",
-                  "進化前上限": "-",
-                  "進化後CP": "-",
-              })
-              continue
-
-            ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
-            pl_num = None
-            after_cp = "-"
-            rank_disp = "-"
-
-            if iv in rmap:
-              inf = rmap[iv]
-              pl_num = parse_pl(inf["pl"])
-              after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
-              rank_disp = f"{inf['r']}位"
-            elif is_9db:
-              res_9db = query_9db_single_iv(url, *iv)
-              if res_9db:
-                pl_num = res_9db["pl"]
-                after_cp = (
-                    f"{res_9db['cp']} (PL{pl_num:g})"
-                    if pl_num is not None
-                    else res_9db["cp"]
-                )
-                rank_disp = res_9db["rank_disp"]
-            else:
-              rows.append({
-                  "元": it["src"],
-                  "個体値": ivs,
-                  "順位": "圏外",
-                  "進化前上限": "-",
-                  "進化後CP": "-",
-              })
-              continue
-
-            if pre_st and pl_num is not None:
-              if cap and post_st:
-                over_pl = None
-                p_scan = 1.0
-                while p_scan <= 51.0:
-                  if calc_cp(*post_st, *iv, p_scan) > cap:
-                    over_pl = p_scan
-                    break
-                  p_scan = round(p_scan + 0.5, 1)
-                if over_pl is not None:
-                  limit_cp = calc_cp(*pre_st, *iv, over_pl)
-                  ps = f"CP {limit_cp}以上は超過"
-                else:
-                  ps = f"超過なし(最大PL{max_pl:g})"
-              else:
-                limit_cp = calc_cp(*pre_st, *iv, pl_num)
-                ps = f"CP {limit_cp}目安"
-            else:
-              ps = f"PL {pl_num}" if pl_num is not None else "-"
-
-            rows.append({
-                "元": it["src"],
-                "個体値": ivs,
-                "順位": rank_disp,
-                "進化前上限": ps,
-                "進化後CP": after_cp,
-            })
-
-          st.dataframe(
-              pd.DataFrame(rows), use_container_width=True, hide_index=True
-          )
-      except Exception as e:
-        st.error(f"エラー: {e}")
+  ranks = fetch_9db_top_ranks(poke_name, lg_code, max_pl)
+  if ranks:
+    st.markdown("**参考ランク表**")
+    st.dataframe(pd.DataFrame(ranks), use_container_width=True, hide_index=True)
