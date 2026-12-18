@@ -8,7 +8,7 @@ from bs4 import BeautifulSoup
 from google import genai
 import numpy as np
 import pandas as pd
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -200,6 +200,25 @@ def calc_cp(ba, bd, bh, ia, id_, ih, pl):
   )
 
 
+def calc_pre_evo_limit_text(post_st, pre_n, pre_st, iv, cap, max_pl=50.0):
+  if not pre_st or not iv:
+    return "-"
+  if cap and post_st:
+    over_pl = None
+    p_scan = 1.0
+    while p_scan <= 51.0:
+      if calc_cp(*post_st, *iv, p_scan) > cap:
+        over_pl = p_scan
+        break
+      p_scan = round(p_scan + 0.5, 1)
+    if over_pl is not None:
+      limit_cp = calc_cp(*pre_st, *iv, over_pl)
+      return f"{pre_n or '進化前'}：CP {limit_cp}以上は超過"
+    return f"{pre_n or '進化前'}：超過なし(最大PL{max_pl:g})"
+  limit_cp = calc_cp(*pre_st, *iv, max_pl)
+  return f"{pre_n or '進化前'}：PL{max_pl:g}時CP {limit_cp}目安"
+
+
 def parse_pl(pl_val):
   m = re.search(r"\d+(?:\.\d+)?", str(pl_val))
   return float(m.group()) if m else None
@@ -260,7 +279,7 @@ def find_stats(jp_name):
   cl = re.sub(
       r"^(メガ|シャドウ|ライト|アローラ|ガラル|ヒスイ|パルデア)",
       "",
-      jp_name,
+      jp_name or "",
   ).strip()
   st_m, pr_m, jm, em, e2j = get_db()
   en = em.get(jm.get(cl, ""))
@@ -424,7 +443,15 @@ def get_gemini_api_key():
   return ""
 
 
-def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=92):
+def enhance_for_digits(pil_img):
+  """数字の輪郭をはっきりさせて499と277などの誤読を減らす"""
+  sharp = pil_img.filter(ImageFilter.SHARPEN)
+  sharp = ImageEnhance.Contrast(sharp).enhance(1.25)
+  sharp = ImageEnhance.Sharpness(sharp).enhance(1.5)
+  return sharp
+
+
+def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=95):
   img = pil_img.convert("RGB")
   w, h = img.size
   if max(w, h) > max_side:
@@ -434,30 +461,42 @@ def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=92):
         Image.Resampling.LANCZOS,
     )
   buf = io.BytesIO()
-  img.save(buf, format="JPEG", quality=quality)
+  img.save(buf, format="JPEG", quality=quality, subsampling=0)
   return buf.getvalue()
 
 
 def build_rank_image_variants(pil_img):
   img = pil_img.convert("RGB")
   w, h = img.size
-  variants = [("元画像", pil_to_jpeg_bytes(img, max_side=2400))]
-  if w >= h * 1.25:
+  variants = [
+      ("元画像（くっきり補正）", pil_to_jpeg_bytes(enhance_for_digits(img), max_side=2400))
+  ]
+  if w >= h * 1.15:
     thirds = [
-        ("左の表（1/3）", (0, 0, int(w * 0.36), h)),
-        ("中央の表（2/3）", (int(w * 0.32), 0, int(w * 0.68), h)),
-        ("右の表（3/3）", (int(w * 0.64), 0, w, h)),
+        ("左の表（拡大）", (0, 0, int(w * 0.36), h)),
+        ("中央の表（拡大）", (int(w * 0.32), 0, int(w * 0.68), h)),
+        ("右の表（拡大）", (int(w * 0.64), 0, w, h)),
     ]
     for label, box in thirds:
-      crop = img.crop(box)
-      variants.append((label, pil_to_jpeg_bytes(crop, max_side=2000)))
+      crop = enhance_for_digits(img.crop(box))
+      variants.append((label, pil_to_jpeg_bytes(crop, max_side=2200)))
+  else:
+    halves = [
+        ("上半分（拡大）", (0, 0, w, int(h * 0.55))),
+        ("下半分（拡大）", (0, int(h * 0.45), w, h)),
+    ]
+    for label, box in halves:
+      crop = enhance_for_digits(img.crop(box))
+      variants.append((label, pil_to_jpeg_bytes(crop, max_side=2200)))
   return variants
 
 
 def crop_iv_gauge_bytes(pil_img):
   img = pil_img.convert("RGB")
   w, h = img.size
-  crop = img.crop((int(w * 0.04), int(h * 0.58), int(w * 0.62), int(h * 0.90)))
+  crop = enhance_for_digits(
+      img.crop((int(w * 0.04), int(h * 0.58), int(w * 0.62), int(h * 0.90)))
+  )
   return pil_to_jpeg_bytes(crop, max_side=1600)
 
 
@@ -539,23 +578,30 @@ def ask_gemini_check_in_image(
   prompt_lines = [
       "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
       (
-          "貼り付けられた「順位表・個体値一覧の画像（および分割拡大画像）」の中にある表・順位・個体値と、"
+          "貼り付けられた「順位表・個体値一覧の画像（および拡大画像）」の中にある表・順位・個体値・CP/PLと、"
       ),
       "ユーザーが指定した個体値を1つずつ厳密に見比べてください。",
       "",
-      "【厳守ルール】",
+      "【数字読み取り＆照合の厳守ルール】",
       (
-          "1. 「あり」と判定してよいのは、攻・防・HPの3つの数字が画像内の行と完全に一致する場合のみです。少しでも違う数字なら「あり」にしないでください。"
+          "1. 画像内の数字（順位、個体値、CP、PLなど）は絶対に推測で書き換えず、拡大画像も含めて1桁ずつ目視で正確に読み取ってください（例: 4と2、9と7の混同に注意）。"
       ),
       (
-          "2. 完全に一致する行がない場合でも、攻・防・HPのいずれかが ±1 だけズレている個体値が画像内にあれば、found は「なし」にしつつ、detail に「1ずれ候補: 攻/防/HP（何位・どの表）」と具体的に書いてください。"
+          "2. 「あり」と判定してよいのは、攻・防・HPの3つの数字が画像内の行と完全に一致する場合のみです。少しでも違う数字なら「あり」にしないでください。"
       ),
-      "3. 画像内のどの表・何位にあるかを正確に書いてください。",
       (
-          "4. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。"
+          "3. 完全に一致する行がない場合でも、攻・防・HPのいずれかが ±1 だけズレている個体値が画像内にあれば、found は「なし」にしつつ、detail に「1ずれ候補: 攻/防/HP（何位・どの表）」と具体的に書いてください。"
+      ),
+      (
+          "4. 画像から対象ポケモン名やリーグ上限CP（例: 1500, 2500）が読み取れたら pokemon と cp_cap にも入れてください（不明なら空文字やnull）。"
+      ),
+      (
+          "5. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。"
       ),
       json.dumps(
           {
+              "pokemon": "対象ポケモン名（分かれば）",
+              "cp_cap": 1500,
               "results": [
                   {
                       "source": "指定元",
@@ -594,6 +640,8 @@ def ask_gemini_check_in_image(
   if parsed and isinstance(parsed.get("results"), list):
     return parsed
   return {
+      "pokemon": "",
+      "cp_cap": None,
       "results": [
           {
               "source": "画像AI判定",
@@ -628,7 +676,7 @@ def ask_gemini_compare_url_text(
           (
               "2. 1だけズレている個体値があれば、found は「なし」にしつつ detail に「1ずれ候補」を書いてください。"
           ),
-          "3. 必ず以下のJSON形式のみで返答してください。",
+          "3. 数字は推測せず正確に書いてください。必ず以下のJSON形式のみで返答してください。",
           json.dumps(
               {
                   "results": [
@@ -1133,25 +1181,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 })
                 continue
 
-              if pre_st and pl_num is not None:
-                if cap and post_st:
-                  over_pl = None
-                  p_scan = 1.0
-                  while p_scan <= 51.0:
-                    if calc_cp(*post_st, *iv, p_scan) > cap:
-                      over_pl = p_scan
-                      break
-                    p_scan = round(p_scan + 0.5, 1)
-                  if over_pl is not None:
-                    limit_cp = calc_cp(*pre_st, *iv, over_pl)
-                    ps = f"CP {limit_cp}以上は超過"
-                  else:
-                    ps = f"超過なし(最大PL{max_pl:g})"
-                else:
-                  limit_cp = calc_cp(*pre_st, *iv, pl_num)
-                  ps = f"CP {limit_cp}目安"
-              else:
-                ps = f"PL {pl_num}" if pl_num is not None else "-"
+              ps = calc_pre_evo_limit_text(
+                  post_st, pre_n, pre_st, iv, cap, pl_num if pl_num is not None else max_pl
+              )
 
               rows.append({
                   "元": it["src"],
@@ -1212,7 +1244,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       if not api_key:
         st.error("GEMINI_API_KEY が Streamlit Secrets に設定されていません。")
       else:
-        with st.spinner("順位表の分割画像と個体値を見比べ中..."):
+        with st.spinner("順位表の拡大画像と個体値を見比べ中..."):
           try:
             rank_variants = []
             for rf in ref_files:
@@ -1223,6 +1255,21 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 tuple(rank_variants),
                 target_ivs_tuple,
             )
+
+            det_poke = (img_ai_res.get("pokemon") or "").strip()
+            det_cap = img_ai_res.get("cp_cap")
+            try:
+              det_cap_int = int(det_cap) if det_cap is not None else None
+            except Exception:
+              det_cap_int = None
+
+            post_st, pre_n, pre_st = find_stats(det_poke) if det_poke else (None, "", None)
+            if pre_st:
+              cap_disp = f"CP{det_cap_int} " if det_cap_int else ""
+              st.caption(
+                  f"⚠️ **進化前（{pre_n}）の目安**：このCP以上だと進化後に {cap_disp}超過に注意"
+              )
+
             img_rows = []
             for r in img_ai_res.get("results", []):
               found_val = str(r.get("found", "")).strip()
@@ -1232,11 +1279,29 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               src_val = r.get("source", "-")
               if found_val == "あり":
                 consider_best_iv(iv_val, rank_val, src_val, f"画像:{loc_val}")
+
+              pre_limit_str = "-"
+              m_iv = re.fullmatch(
+                  r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*",
+                  str(iv_val or ""),
+              )
+              if m_iv and pre_st:
+                iv_t = (
+                    int(m_iv.group(1)),
+                    int(m_iv.group(2)),
+                    int(m_iv.group(3)),
+                )
+                if all(0 <= x <= 15 for x in iv_t):
+                  pre_limit_str = calc_pre_evo_limit_text(
+                      post_st, pre_n, pre_st, iv_t, det_cap_int
+                  )
+
               img_rows.append({
                   "指定元": src_val,
                   "個体値": iv_val,
                   "完全一致": found_val or "-",
                   "順位": rank_val,
+                  "進化前上限": pre_limit_str,
                   "画像内のどこ": loc_val,
                   "メモ": r.get("detail", "-"),
               })
