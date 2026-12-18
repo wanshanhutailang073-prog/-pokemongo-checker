@@ -347,7 +347,7 @@ def query_9db_single_iv(base_url, ia, id_, ih):
   return None
 
 
-def extract_iv(img):
+def extract_iv_fallback(img):
   arr = np.array(img.convert("RGB"))
   h, w = arr.shape[:2]
   card = arr[int(h * 0.65) : int(h * 0.88), int(w * 0.08) : int(w * 0.52)]
@@ -387,7 +387,7 @@ def get_gemini_api_key():
   return ""
 
 
-def pil_to_jpeg_bytes(pil_img, max_side=1600):
+def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=92):
   img = pil_img.convert("RGB")
   w, h = img.size
   if max(w, h) > max_side:
@@ -397,27 +397,168 @@ def pil_to_jpeg_bytes(pil_img, max_side=1600):
         Image.Resampling.LANCZOS,
     )
   buf = io.BytesIO()
-  img.save(buf, format="JPEG", quality=88)
+  img.save(buf, format="JPEG", quality=quality)
   return buf.getvalue()
 
 
-def _parse_json_results(raw_text, fallback_source, fallback_iv):
-  cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.S).strip()
+def build_rank_image_variants(pil_img):
+  """横長・3列並びの順位表画像にも対応できるよう、元画像＋3分割クロップを返す"""
+  img = pil_img.convert("RGB")
+  w, h = img.size
+  variants = [("元画像", pil_to_jpeg_bytes(img, max_side=2400))]
+  if w >= h * 1.25:
+    thirds = [
+        ("左の表（1/3）", (0, 0, int(w * 0.36), h)),
+        ("中央の表（2/3）", (int(w * 0.32), 0, int(w * 0.68), h)),
+        ("右の表（3/3）", (int(w * 0.64), 0, w, h)),
+    ]
+    for label, box in thirds:
+      crop = img.crop(box)
+      variants.append((label, pil_to_jpeg_bytes(crop, max_side=2000)))
+  return variants
+
+
+def crop_iv_gauge_bytes(pil_img):
+  """個体値ゲージ部分を切り抜いた画像も用意してAI読み取り精度を上げる"""
+  img = pil_img.convert("RGB")
+  w, h = img.size
+  crop = img.crop((int(w * 0.04), int(h * 0.58), int(w * 0.62), int(h * 0.90)))
+  return pil_to_jpeg_bytes(crop, max_side=1600)
+
+
+def _parse_json_dict(raw_text):
+  cleaned = re.sub(
+      r"^```(?:json)?\s*|\s*```$", "", (raw_text or "").strip(), flags=re.S
+  ).strip()
   try:
     parsed = json.loads(cleaned)
-    if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+    if isinstance(parsed, dict):
       return parsed
   except Exception:
     pass
+  return None
+
+
+@st.cache_data(ttl=3600)
+def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
+  """自分の個体値スクショから、こうげき/ぼうぎょ/HP（0〜15）をAIで正確に読み取る"""
+  client = genai.Client(api_key=api_key)
+  contents = [
+      "\n".join([
+          "あなたはポケモンGOの個体値（こうげき・ぼうぎょ・HPの3本ゲージ、各0〜15）を読み取る専門家です。",
+          "各スクショのゲージの長さ・目盛り（3分割のバーで1本あたり5、全体で15）を正確に見て、0〜15の整数で読み取ってください。",
+          "空（0）なら0、満タン（赤/オレンジで右端まで）なら15、途中なら目盛り位置から0〜15を判定してください。",
+          "必ず以下のJSON形式のみで返答してください。",
+          json.dumps(
+              {
+                  "shots": [
+                      {
+                          "name": "ファイル名",
+                          "pokemon": "ポケモン名（分かれば）",
+                          "atk": 0,
+                          "def": 2,
+                          "hp": 15,
+                          "iv": "0/2/15",
+                      }
+                  ]
+              },
+              ensure_ascii=False,
+          ),
+      ])
+  ]
+  for item_json in shot_payloads_tuple:
+    obj = json.loads(item_json)
+    contents.append(f"[スクショ: {obj['name']}]")
+    contents.append(
+        genai.types.Part.from_bytes(
+            data=bytes.fromhex(obj["full_hex"]), mime_type="image/jpeg"
+        )
+    )
+    contents.append(
+        genai.types.Part.from_bytes(
+            data=bytes.fromhex(obj["crop_hex"]), mime_type="image/jpeg"
+        )
+    )
+
+  resp = client.models.generate_content(
+      model="gemini-3.5-flash-lite",
+      contents=contents,
+  )
+  parsed = _parse_json_dict(resp.text)
+  if parsed and isinstance(parsed.get("shots"), list):
+    return parsed["shots"]
+  return []
+
+
+@st.cache_data(ttl=3600)
+def ask_gemini_check_in_image(
+    api_key,
+    rank_variants_tuple,
+    target_ivs_tuple,
+):
+  client = genai.Client(api_key=api_key)
+
+  contents = []
+  prompt_lines = [
+      "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
+      "貼り付けられた「順位表・個体値一覧の画像（および分割拡大画像）」の中にある表・順位・個体値と、",
+      "ユーザーが指定した個体値（スクショから読み取った個体値、保存した個体値、丸数字選択）を",
+      "1つずつ厳密に見比べてください。",
+      "",
+      "【必ず守るルール】",
+      "1. まず画像内の各表（例: 左の表・中央の表・右の表）の行にある「順位」「個体値（攻 防 HP）」「CP」「PL」を漏れなく確認してください。",
+      "2. 指定された各個体値（例: 2/15/11）が、どの表の・何位（全体順位や表内順位）・どの行にあるかを正確に判定してください。",
+      "3. 攻/防/HPが完全一致する行が画像内にある場合は必ず「あり」とし、表名と順位を書いてください。",
+      "4. 完全一致がない場合でも、近い個体値があれば detail に書いてください。",
+      "5. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
+      json.dumps(
+          {
+              "results": [
+                  {
+                      "source": "指定元",
+                      "iv": "攻/防/HP",
+                      "found": "あり / なし",
+                      "rank": "何位（例: 4位 / 該当なし）",
+                      "location": "画像内のどこにあるか（例: 中央の表 39件）",
+                      "detail": "見比べたメモ（CP/PLや条件、近い個体値など）",
+                  }
+              ],
+              "summary": "全体確認まとめ",
+          },
+          ensure_ascii=False,
+      ),
+  ]
+  contents.append("\n".join(prompt_lines))
+
+  for label, rb in rank_variants_tuple:
+    contents.append(f"[順位表画像: {label}]")
+    contents.append(
+        genai.types.Part.from_bytes(data=rb, mime_type="image/jpeg")
+    )
+
+  if target_ivs_tuple:
+    lines = ["[確認したい個体値一覧]"]
+    for item_json in target_ivs_tuple:
+      obj = json.loads(item_json)
+      lines.append(f"- {obj['label']}: {obj['iv']}")
+    contents.append("\n".join(lines))
+
+  resp = client.models.generate_content(
+      model="gemini-3.5-flash-lite",
+      contents=contents,
+  )
+  parsed = _parse_json_dict(resp.text)
+  if parsed and isinstance(parsed.get("results"), list):
+    return parsed
   return {
       "results": [
           {
-              "source": fallback_source,
-              "iv": fallback_iv,
+              "source": "画像AI判定",
+              "iv": "-",
               "found": "-",
               "rank": "テキスト出力を確認",
               "location": "-",
-              "detail": raw_text or "",
+              "detail": resp.text or "",
           }
       ],
       "summary": "",
@@ -425,140 +566,67 @@ def _parse_json_results(raw_text, fallback_source, fallback_iv):
 
 
 @st.cache_data(ttl=3600)
-def ask_gemini_check_in_image(
-    api_key,
-    rank_img_bytes_tuple,
-    iv_img_bytes_tuple,
-    target_ivs_tuple,
-):
-  client = genai.Client(api_key=api_key)
-
-  contents = []
-  prompt_lines = [
-      "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-      "貼り付けられた「順位表・個体値一覧の画像」の中にある順位や個体値と、",
-      "ユーザーが選んだ／保存した個体値（または自分の個体値スクショ）を見比べて、",
-      "画像の中にその個体値や順位があるか・何位にあるかを確認してください。",
-      "",
-      "【必ず守るルール】",
-      "1. 画像内にある順位・個体値・条件・表（複数ある場合はそれぞれの表や位置）を正確に読み取ってください。",
-      "2. 指定された各個体値（例: 2/15/11）が画像の中に「あるか／ないか」「何位か」「画像内のどこにあるか」を1件ずつ確認してください。",
-      "3. 画像の中に載っていない場合は「画像内に該当なし」と明確に書いてください。",
-      "4. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
-      json.dumps(
-          {
-              "results": [
-                  {
-                      "source": "指定元（例: 保存した個体値 / 丸数字選択 / 自分のスクショ名）",
-                      "iv": "攻/防/HP",
-                      "found": "あり / なし",
-                      "rank": "何位（例: 3位 / 該当なし）",
-                      "location": "画像内のどこにあるか（例: 上の表・左側の枠）",
-                      "detail": "見比べたメモ（条件やCP/PLなど）",
-                  }
-              ],
-              "summary": "全体確認まとめ（任意）",
-          },
-          ensure_ascii=False,
-      ),
-  ]
-  contents.append("\n".join(prompt_lines))
-
-  for idx, rb in enumerate(rank_img_bytes_tuple):
-    contents.append(f"[貼り付けられた順位表・個体値画像 #{idx + 1}]")
-    contents.append(
-        genai.types.Part.from_bytes(data=rb, mime_type="image/jpeg")
-    )
-
-  for idx, ib in enumerate(iv_img_bytes_tuple):
-    contents.append(f"[自分の個体値スクショ #{idx + 1}]")
-    contents.append(
-        genai.types.Part.from_bytes(data=ib, mime_type="image/jpeg")
-    )
-
-  iv_summary_str = "-"
-  if target_ivs_tuple:
-    lines = ["[確認したい個体値一覧]"]
-    ivs_only = []
-    for item_json in target_ivs_tuple:
-      obj = json.loads(item_json)
-      lines.append(f"- {obj['label']}: {obj['iv']}")
-      ivs_only.append(obj["iv"])
-    iv_summary_str = ", ".join(ivs_only)
-    contents.append("\n".join(lines))
-
-  resp = client.models.generate_content(
-      model="gemini-3.5-flash-lite",
-      contents=contents,
-  )
-  return _parse_json_results(resp.text, "画像AI判定", iv_summary_str)
-
-
-@st.cache_data(ttl=3600)
 def ask_gemini_compare_url_text(
     api_key,
     url_str,
     page_excerpt,
-    iv_img_bytes_tuple,
     target_ivs_tuple,
 ):
   client = genai.Client(api_key=api_key)
 
-  contents = []
-  prompt_lines = [
-      "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-      "貼られたURLのページ内容（順位表・個体値情報・条件）と、",
-      "ユーザーが選んだ／保存した個体値（または自分の個体値スクショ）を見比べて、",
-      "そのURLのページ内に該当する個体値や順位があるか・何位にあるかを確認してください。",
-      "",
-      "【必ず守るルール】",
-      "1. 指定された各個体値が、貼られたURLのページ内容にあるか／ないか、何位か、どのセクション・条件に該当するかを1件ずつ書いてください。",
-      "2. ページ内に見当たらない場合は「URLページ内に該当なし」と明確に書いてください。",
-      "3. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
-      json.dumps(
-          {
-              "results": [
-                  {
-                      "source": "指定元（例: 保存した個体値 / 丸数字選択 / 自分のスクショ名）",
-                      "iv": "攻/防/HP",
-                      "found": "あり / なし",
-                      "rank": "何位（例: 3位 / 該当なし）",
-                      "location": "URLページ内のどこ・どの条件か",
-                      "detail": "見比べたメモ（CP/PLや条件など）",
-                  }
-              ],
-              "summary": "URL照合まとめ（任意）",
-          },
-          ensure_ascii=False,
-      ),
+  contents = [
+      "\n".join([
+          "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
+          "貼られたURLのページ内容と、ユーザーが指定した個体値を見比べて、",
+          "そのURLのページ内に該当する個体値や順位があるか・何位にあるかを確認してください。",
+          "必ず以下のJSON形式のみで返答してください。",
+          json.dumps(
+              {
+                  "results": [
+                      {
+                          "source": "指定元",
+                          "iv": "攻/防/HP",
+                          "found": "あり / なし",
+                          "rank": "何位（例: 3位 / 該当なし）",
+                          "location": "URLページ内のどこ・どの条件か",
+                          "detail": "見比べたメモ",
+                      }
+                  ],
+                  "summary": "URL照合まとめ",
+              },
+              ensure_ascii=False,
+          ),
+      ]),
+      f"[貼られたURL] {url_str}",
+      f"[URLページのテキスト抜粋]\n{(page_excerpt or '')[:12000]}",
   ]
-  contents.append("\n".join(prompt_lines))
-  contents.append(f"[貼られたURL] {url_str}")
-  if page_excerpt:
-    contents.append(f"[URLページのテキスト抜粋]\n{page_excerpt[:12000]}")
-
-  for idx, ib in enumerate(iv_img_bytes_tuple):
-    contents.append(f"[自分の個体値スクショ #{idx + 1}]")
-    contents.append(
-        genai.types.Part.from_bytes(data=ib, mime_type="image/jpeg")
-    )
-
-  iv_summary_str = "-"
   if target_ivs_tuple:
     lines = ["[確認したい個体値一覧]"]
-    ivs_only = []
     for item_json in target_ivs_tuple:
       obj = json.loads(item_json)
       lines.append(f"- {obj['label']}: {obj['iv']}")
-      ivs_only.append(obj["iv"])
-    iv_summary_str = ", ".join(ivs_only)
     contents.append("\n".join(lines))
 
   resp = client.models.generate_content(
       model="gemini-3.5-flash-lite",
       contents=contents,
   )
-  return _parse_json_results(resp.text, "URL AI判定", iv_summary_str)
+  parsed = _parse_json_dict(resp.text)
+  if parsed and isinstance(parsed.get("results"), list):
+    return parsed
+  return {
+      "results": [
+          {
+              "source": "URL AI判定",
+              "iv": "-",
+              "found": "-",
+              "rank": "テキスト出力を確認",
+              "location": "-",
+              "detail": resp.text or "",
+          }
+      ],
+      "summary": "",
+  }
 
 
 def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
@@ -811,6 +879,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
 
   use_url = url.strip().startswith("http")
   use_ref_img = bool(ref_files)
+  api_key = get_gemini_api_key()
 
   iv_candidates = []
   for siv in st.session_state.saved_ivs:
@@ -827,14 +896,55 @@ if st.button("一括判定する", type="primary", use_container_width=True):
         "自分の個体値スクショを入れるか、丸数字で個体値を選んでください（保存してもOK）。"
     )
   else:
-    items = [
-        {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
-    ]
-    items.extend(iv_candidates)
+    # 自分の個体値スクショの読み取り（AI優先＋フォールバック）
+    shot_items = []
+    if files:
+      shot_payloads = []
+      pil_shots = []
+      for f in files:
+        img = Image.open(f).convert("RGB")
+        pil_shots.append((f.name, img))
+        full_b = pil_to_jpeg_bytes(img, max_side=1600)
+        crop_b = crop_iv_gauge_bytes(img)
+        shot_payloads.append(
+            json.dumps(
+                {
+                    "name": f.name,
+                    "full_hex": full_b.hex(),
+                    "crop_hex": crop_b.hex(),
+                }
+            )
+        )
 
-    iv_bytes_tuple = tuple(
-        pil_to_jpeg_bytes(Image.open(mf)) for mf in (files or [])
-    )
+      ai_shots = []
+      if api_key:
+        with st.spinner("自分の個体値スクショのゲージを読み取り中..."):
+          try:
+            ai_shots = ask_gemini_read_my_screenshots(
+                api_key, tuple(shot_payloads)
+            )
+          except Exception:
+            ai_shots = []
+
+      for idx, (fname, img) in enumerate(pil_shots):
+        iv_tup = None
+        poke_label = ""
+        if idx < len(ai_shots):
+          s = ai_shots[idx]
+          poke_label = (s.get("pokemon") or "").strip()
+          try:
+            a, d, h = int(s["atk"]), int(s["def"]), int(s["hp"])
+            if 0 <= a <= 15 and 0 <= d <= 15 and 0 <= h <= 15:
+              iv_tup = (a, d, h)
+          except Exception:
+            iv_tup = None
+        if iv_tup is None:
+          iv_tup = extract_iv_fallback(img)
+        src_disp = f"{fname}（{poke_label}）" if poke_label else fname
+        shot_items.append({"src": src_disp, "iv": iv_tup})
+
+    items = shot_items + iv_candidates
+
     target_json_list = []
     for it in items:
       if it["iv"] is not None:
@@ -852,13 +962,12 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             json.dumps(
                 {
                     "label": it["src"],
-                    "iv": "画像から自動読み取り",
+                    "iv": "読み取り失敗",
                 },
                 ensure_ascii=False,
             )
         )
     target_ivs_tuple = tuple(target_json_list)
-    api_key = get_gemini_api_key()
 
     # =========================
     # 1. URL判定セクション
@@ -981,7 +1090,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 pd.DataFrame(rows), use_container_width=True, hide_index=True
             )
 
-          # 貼ったURLのページ内容とも見比べ（AI照合）
           if api_key:
             with st.spinner("貼ったURLの内容と個体値を見比べ中..."):
               page_text = soup.get_text("\n", strip=True)
@@ -989,7 +1097,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                   api_key,
                   url.strip(),
                   page_text,
-                  iv_bytes_tuple,
                   target_ivs_tuple,
               )
               st.markdown("##### 🤖 URL内容との見比べ結果")
@@ -1023,15 +1130,15 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       if not api_key:
         st.error("GEMINI_API_KEY が Streamlit Secrets に設定されていません。")
       else:
-        with st.spinner("貼った画像内の個体値・順位と見比べて確認中..."):
+        with st.spinner("順位表の分割画像と個体値を見比べ中..."):
           try:
-            rank_bytes_tuple = tuple(
-                pil_to_jpeg_bytes(Image.open(rf)) for rf in ref_files
-            )
+            rank_variants = []
+            for rf in ref_files:
+              img = Image.open(rf)
+              rank_variants.extend(build_rank_image_variants(img))
             img_ai_res = ask_gemini_check_in_image(
                 api_key,
-                rank_bytes_tuple,
-                iv_bytes_tuple,
+                tuple(rank_variants),
                 target_ivs_tuple,
             )
             img_rows = []
