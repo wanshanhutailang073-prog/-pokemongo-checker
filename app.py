@@ -1,12 +1,14 @@
 import io
+import json
 import math
 import re
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
+from google import genai
 import numpy as np
 import pandas as pd
-from PIL import Image, ImageEnhance, ImageOps
+from PIL import Image
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
@@ -39,8 +41,6 @@ if "last_url" not in st.session_state:
   st.session_state.last_url = ""
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
-if "ref_iv_rank_note" not in st.session_state:
-  st.session_state.ref_iv_rank_note = ""
 
 qp = st.query_params
 for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
@@ -72,7 +72,6 @@ def reset_inputs():
 
 def clear_ref_shots():
   st.session_state.ref_gen += 1
-  st.session_state.ref_iv_rank_note = ""
 
 
 def on_url_change():
@@ -333,25 +332,10 @@ def query_9db_single_iv(base_url, ia, id_, ih):
   return None
 
 
-def enhance_for_reading(pil_img):
-  """小さな文字や数字を読み取りやすく拡大・高コントラスト化する。"""
-  w, h = pil_img.size
-  scale = 3 if max(w, h) < 1600 else 2
-  up = pil_img.resize(
-      (max(1, w * scale), max(1, h * scale)), Image.Resampling.LANCZOS
-  )
-  gray = ImageOps.grayscale(up)
-  gray = ImageEnhance.Contrast(gray).enhance(1.8)
-  gray = ImageEnhance.Sharpness(gray).enhance(2.0)
-  return gray
-
-
 def extract_iv(img):
   arr = np.array(img.convert("RGB"))
   h, w = arr.shape[:2]
   card = arr[int(h * 0.65) : int(h * 0.88), int(w * 0.08) : int(w * 0.52)]
-  if card.size == 0:
-    return None
   r, g, b = (
       card[:, :, 0].astype(int),
       card[:, :, 1].astype(int),
@@ -360,8 +344,6 @@ def extract_iv(img):
   gauge = (r > 205) & ((r - b) > 65) & (g > 70) & (g < 190)
   ch, cw = card.shape[:2]
   gx1, gx2 = int(cw * 0.08), int(cw * 0.88)
-  if gx2 <= gx1:
-    return None
   g_area, gw = gauge[:, gx1:gx2], gx2 - gx1
   w_rows = np.where(
       ((r > 235) & (g > 235) & (b > 235)).mean(axis=1) > 0.5
@@ -381,541 +363,116 @@ def extract_iv(img):
   return tuple(ivs)
 
 
-def build_digit_templates():
-  """0〜9のビットマップテンプレートを作成する。"""
-  raw = {
-      "0": [
-          ".#####.",
-          "##...##",
-          "##..###",
-          "##.#.##",
-          "###..##",
-          "##...##",
-          ".#####.",
-      ],
-      "1": [
-          "...##..",
-          "..###..",
-          ".####..",
-          "...##..",
-          "...##..",
-          "...##..",
-          ".######",
-      ],
-      "2": [
-          ".#####.",
-          "##...##",
-          ".....##",
-          "..####.",
-          ".##....",
-          "##.....",
-          "#######",
-      ],
-      "3": [
-          ".#####.",
-          "##...##",
-          ".....##",
-          "..####.",
-          ".....##",
-          "##...##",
-          ".#####.",
-      ],
-      "4": [
-          "....###",
-          "...####",
-          "..##.##",
-          ".##..##",
-          "#######",
-          ".....##",
-          ".....##",
-      ],
-      "5": [
-          "#######",
-          "##.....",
-          "######.",
-          ".....##",
-          ".....##",
-          "##...##",
-          ".#####.",
-      ],
-      "6": [
-          "..####.",
-          ".##....",
-          "##.....",
-          "######.",
-          "##...##",
-          "##...##",
-          ".#####.",
-      ],
-      "7": [
-          "#######",
-          ".....##",
-          "....##.",
-          "...##..",
-          "..##...",
-          "..##...",
-          "..##...",
-      ],
-      "8": [
-          ".#####.",
-          "##...##",
-          "##...##",
-          ".#####.",
-          "##...##",
-          "##...##",
-          ".#####.",
-      ],
-      "9": [
-          ".#####.",
-          "##...##",
-          "##...##",
-          ".######",
-          ".....##",
-          "....##.",
-          ".####..",
-      ],
-  }
-  templates = {}
-  for ch, grid in raw.items():
-    arr = np.array(
-        [[1.0 if c == "#" else 0.0 for c in row] for row in grid], dtype=float
+def get_gemini_api_key():
+  try:
+    if "GEMINI_API_KEY" in st.secrets and st.secrets["GEMINI_API_KEY"]:
+      return str(st.secrets["GEMINI_API_KEY"]).strip()
+  except Exception:
+    pass
+  return ""
+
+
+def pil_to_jpeg_bytes(pil_img, max_side=1600):
+  img = pil_img.convert("RGB")
+  w, h = img.size
+  if max(w, h) > max_side:
+    ratio = max_side / float(max(w, h))
+    img = img.resize(
+        (max(1, int(w * ratio)), max(1, int(h * ratio))),
+        Image.Resampling.LANCZOS,
     )
-    pil_g = Image.fromarray((arr * 255).astype(np.uint8)).resize(
-        (14, 18), Image.Resampling.BILINEAR
-    )
-    templates[ch] = np.array(pil_g, dtype=float) / 255.0
-  return templates
-
-
-DIGIT_TEMPLATES = build_digit_templates()
-
-
-def recognize_number_patch(gray_patch):
-  """小さな数字領域から1〜2桁の整数を推定する。"""
-  if gray_patch.size == 0:
-    return None
-  arr = np.array(gray_patch, dtype=float)
-  thresh = np.mean([arr.min(), arr.max()])
-  mask = arr < thresh
-  if mask.sum() < 6:
-    return None
-
-  cols_has = mask.any(axis=0)
-  rows_has = mask.any(axis=1)
-  xs = np.where(cols_has)[0]
-  ys = np.where(rows_has)[0]
-  if len(xs) == 0 or len(ys) == 0:
-    return None
-
-  cropped = mask[ys[0] : ys[-1] + 1, xs[0] : xs[-1] + 1].astype(float)
-  v_proj = cropped.sum(axis=0)
-  cw = cropped.shape[1]
-  split_candidates = []
-  if cw >= 12:
-    mid_lo, mid_hi = int(cw * 0.35), int(cw * 0.65)
-    min_idx = mid_lo + int(np.argmin(v_proj[mid_lo:mid_hi]))
-    if v_proj[min_idx] <= max(1.0, cropped.shape[0] * 0.15):
-      split_candidates = [cropped[:, :min_idx], cropped[:, min_idx:]]
-
-  parts = split_candidates if split_candidates else [cropped]
-  digits = []
-  for part in parts:
-    if part.size == 0 or part.sum() < 4:
-      continue
-    p_ys = np.where(part.any(axis=1))[0]
-    p_xs = np.where(part.any(axis=0))[0]
-    if len(p_ys) == 0 or len(p_xs) == 0:
-      continue
-    sub_d = part[p_ys[0] : p_ys[-1] + 1, p_xs[0] : p_xs[-1] + 1]
-    resized = (
-        np.array(
-            Image.fromarray((sub_d * 255).astype(np.uint8)).resize(
-                (14, 18), Image.Resampling.BILINEAR
-            ),
-            dtype=float,
-        )
-        / 255.0
-    )
-
-    best_d, best_score = None, -1.0
-    for d_char, tmpl in DIGIT_TEMPLATES.items():
-      denom = math.sqrt(
-          float((resized**2).sum()) * float((tmpl**2).sum())
-      )
-      score = float((resized * tmpl).sum()) / denom if denom > 0 else 0.0
-      if score > best_score:
-        best_score = score
-        best_d = d_char
-    if best_d is not None and best_score >= 0.38:
-      digits.append(best_d)
-
-  if not digits:
-    return None
-  return int("".join(digits))
-
-
-def detect_table_blocks_below_header(sub_arr):
-  """
-  表のヘッダー（「順位」「個体値」「攻」「防」「HP」などがある明るい見出し帯）を検出し、
-  その『すぐ下』からデータ行を1〜複数表・1〜15行程度まで読み取る。
-  """
-  sh, sw = sub_arr.shape[:2]
-  if sh == 0 or sw == 0:
-    return [], None
-
-  row_bright = (sub_arr > 185).mean(axis=1)
-  active_y = np.where(row_bright > 0.35)[0]
-  if len(active_y) < 8:
-    return [], None
-
-  y_top = max(0, int(active_y[0]) - 6)
-  y_bot = min(sh, int(active_y[-1]) + 8)
-  band = sub_arr[y_top:y_bot, :]
-  bh, bw = band.shape[:2]
-
-  col_bright = (band > 185).mean(axis=0) > 0.35
-  blocks = []
-  in_blk = False
-  start_x = 0
-  for x in range(bw):
-    if col_bright[x] and not in_blk:
-      in_blk = True
-      start_x = x
-    elif not col_bright[x] and in_blk:
-      in_blk = False
-      if x - start_x >= max(24, int(bw * 0.12)):
-        blocks.append((start_x, x))
-  if in_blk and (bw - start_x) >= max(24, int(bw * 0.12)):
-    blocks.append((start_x, bw))
-
-  if not blocks:
-    blocks = [(0, bw)]
-
-  parsed_blocks = []
-  first_data_y = None
-
-  for b_idx, (x1, x2) in enumerate(blocks):
-    blk = band[:, x1:x2]
-    b_w = blk.shape[1]
-    b_bright = (blk > 185).mean(axis=1)
-    b_rows = np.where(b_bright > 0.50)[0]
-    if len(b_rows) < 4:
-      continue
-
-    groups = []
-    cur_g = [int(b_rows[0])]
-    for r_i in b_rows[1:]:
-      if r_i <= cur_g[-1] + 2:
-        cur_g.append(int(r_i))
-      else:
-        if len(cur_g) >= 5:
-          groups.append(cur_g)
-        cur_g = [int(r_i)]
-    if len(cur_g) >= 5:
-      groups.append(cur_g)
-
-    if not groups:
-      continue
-
-    # ヘッダー行（「順位」「個体値」「攻・防・HP」がある見出し帯）の下から読み取る
-    header_idx = 0
-    for g_i, g_rows in enumerate(groups):
-      g_top, g_bot = g_rows[0], g_rows[-1] + 1
-      # 見出し行は文字密度が高めになりやすいので、最初の数行の中から見出し行を探す
-      if g_i < min(3, len(groups) - 1):
-        row_mask = blk[g_top:g_bot, :] < 170
-        ink_ratio = float(row_mask.mean())
-        if ink_ratio >= 0.08:
-          header_idx = g_i
-
-    data_groups = (
-        groups[header_idx + 1 :] if len(groups) > header_idx + 1 else groups
-    )
-    if data_groups and first_data_y is None:
-      first_data_y = y_top + data_groups[0][0]
-
-    block_entries = []
-    for r_idx, g_rows in enumerate(data_groups[:15]):
-      r_top, r_bot = g_rows[0], g_rows[-1] + 1
-      cell_row = blk[r_top:r_bot, :]
-      rank_num = recognize_number_patch(
-          cell_row[:, int(b_w * 0.02) : int(b_w * 0.17)]
-      )
-      atk_num = recognize_number_patch(
-          cell_row[:, int(b_w * 0.20) : int(b_w * 0.30)]
-      )
-      def_num = recognize_number_patch(
-          cell_row[:, int(b_w * 0.30) : int(b_w * 0.40)]
-      )
-      hp_num = recognize_number_patch(
-          cell_row[:, int(b_w * 0.40) : int(b_w * 0.50)]
-      )
-
-      iv_tuple = None
-      if (
-          atk_num is not None
-          and def_num is not None
-          and hp_num is not None
-          and 0 <= atk_num <= 15
-          and 0 <= def_num <= 15
-          and 0 <= hp_num <= 15
-      ):
-        iv_tuple = (atk_num, def_num, hp_num)
-
-      disp_rank = (
-          f"{rank_num}位" if rank_num is not None else f"{r_idx + 1}行目"
-      )
-      block_entries.append({
-          "表": f"表{b_idx + 1}",
-          "行": r_idx + 1,
-          "順位": disp_rank,
-          "rank_num": rank_num if rank_num is not None else (r_idx + 1),
-          "iv": iv_tuple,
-          "iv_disp": (
-              f"{iv_tuple[0]}/{iv_tuple[1]}/{iv_tuple[2]}"
-              if iv_tuple is not None
-              else (
-                  f"{atk_num if atk_num is not None else '?'}/"
-                  f"{def_num if def_num is not None else '?'}/"
-                  f"{hp_num if hp_num is not None else '?'}"
-              )
-          ),
-      })
-
-    if block_entries:
-      parsed_blocks.append(block_entries)
-
-  return parsed_blocks, first_data_y
+  buf = io.BytesIO()
+  img.save(buf, format="JPEG", quality=88)
+  return buf.getvalue()
 
 
 @st.cache_data(ttl=3600)
-def parse_ref_screenshot_detailed(img_bytes):
-  """参考スクショの順位表エリアを拡大補正し、見出し行の下から個体値と順位を自動抽出する。"""
-  orig = Image.open(io.BytesIO(img_bytes)).convert("RGB")
-  enhanced = enhance_for_reading(orig)
-  arr = np.array(enhanced)
-  h, w = arr.shape[:2]
-
-  crop_y1, crop_y2 = int(h * 0.16), int(h * 0.58)
-  sub_arr = arr[crop_y1:crop_y2, :]
-  blocks, first_data_y = detect_table_blocks_below_header(sub_arr)
-
-  # 見出し行の下から始まるように拡大トリミングを調整
-  start_y = (
-      max(crop_y1, crop_y1 + first_data_y - 24)
-      if first_data_y is not None
-      else crop_y1
-  )
-  end_y = min(h, max(start_y + 120, int(h * 0.56)))
-  table_crop = enhanced.crop((0, start_y, w, end_y))
-  buf = io.BytesIO()
-  table_crop.save(buf, format="PNG")
-  crop_png_bytes = buf.getvalue()
-
-  entries = []
-  for blk_rows in blocks:
-    entries.extend(blk_rows)
-
-  return entries, crop_png_bytes, len(blocks)
-
-
-def parse_manual_rank_entries(note_text):
-  """例: '2/15/11: 表2 4位, 2/15/12: 表1 1位・表2 1位' を辞書化する。"""
-  mapping = {}
-  for line in (note_text or "").splitlines():
-    for part in re.split(r"[,、\n]+", line):
-      m = re.match(
-          r"^\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*[:：=＝]\s*(.+?)\s*$",
-          part,
-      )
-      if m:
-        a, d, h = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        if 0 <= a <= 15 and 0 <= d <= 15 and 0 <= h <= 15:
-          mapping[(a, d, h)] = m.group(4).strip()
-  return mapping
-
-
-def compare_against_ref_entries(ref_entries, candidate_items, manual_rank_map):
-  """自分のスクショや丸数字選択の個体値を、自動読み取り＆手動メモと照合する。"""
-  comparison_rows = []
-  for item in candidate_items:
-    iv = item.get("iv")
-    src_label = item.get("src", "-")
-    if not iv:
-      comparison_rows.append({
-          "対象": src_label,
-          "個体値": "未検出",
-          "参考スクショ内の順位": "拡大画像で目視確認してください",
-      })
-      continue
-
-    iv_str = f"{iv[0]}/{iv[1]}/{iv[2]}"
-    exact_matches = [
-        f"{ent['表']}：{ent['順位']}"
-        for ent in ref_entries
-        if ent.get("iv") == iv
-    ]
-
-    if iv in manual_rank_map:
-      rank_result = manual_rank_map[iv]
-    elif exact_matches:
-      rank_result = f"自動検出：{' / '.join(exact_matches)}"
-    elif ref_entries:
-      rank_result = f"自動一致なし（抽出{len(ref_entries)}行・拡大表と照合）"
-    else:
-      rank_result = "表行を検出できませんでした（拡大表と照合）"
-
-    comparison_rows.append({
-        "対象": src_label,
-        "個体値": iv_str,
-        "参考スクショ内の順位": rank_result,
-    })
-
-  return comparison_rows
-
-
-def render_ref_comparison_section(
-    ref_files, my_files, cur_atk, cur_def, cur_hp, key_suffix="main"
+def ask_gemini_compare(
+    api_key,
+    ref_bytes_list,
+    my_bytes_list,
+    selected_iv_tuple,
+    pokemon_hint="",
 ):
-  has_picked = cur_atk is not None or cur_def is not None or cur_hp is not None
-  if not ref_files and not my_files and not has_picked:
-    return
+  client = genai.Client(api_key=api_key)
 
-  st.markdown("#### 📊 参考スクショの順位表＆自分の個体値・スクショの比較")
-
-  if ref_files:
-    note_val = st.text_input(
-        "順位の上書きメモ（自動読み取りがズレた時用・例: 2/15/11: 表2 4位）",
-        value=st.session_state.ref_iv_rank_note,
-        key=f"ref_iv_rank_note_{key_suffix}",
-        placeholder="例: 2/15/11: 表2 4位, 2/15/12: 表1 1位",
-    )
-    st.session_state.ref_iv_rank_note = note_val
-
-  manual_rank_map = parse_manual_rank_entries(st.session_state.ref_iv_rank_note)
-
-  candidate_items = []
-  if my_files:
-    for f in my_files:
-      candidate_items.append({
-          "src": f"スクショ: {f.name}",
-          "iv": extract_iv(Image.open(f)),
-      })
-  if has_picked:
-    candidate_items.append({
-        "src": "丸数字選択",
-        "iv": (cur_atk, cur_def, cur_hp),
-    })
-
-  all_ref_entries = []
-  ref_crops = []
-  if ref_files:
-    for rf in ref_files:
-      ents, crop_bytes, blk_cnt = parse_ref_screenshot_detailed(rf.getvalue())
-      all_ref_entries.extend(ents)
-      ref_crops.append((rf.name, crop_bytes, blk_cnt))
-
-  comp_rows = compare_against_ref_entries(
-      all_ref_entries, candidate_items, manual_rank_map
-  )
-  if comp_rows:
-    st.dataframe(
-        pd.DataFrame(comp_rows), use_container_width=True, hide_index=True
-    )
-
-  if all_ref_entries:
-    with st.expander(
-        f"📋 自動読み取りした行一覧（計{len(all_ref_entries)}行・確認用）"
-    ):
-      parsed_table = [
+  contents = []
+  prompt_lines = [
+      "あなたはポケモンGOの個体値・厳選ライン照合アシスタントです。",
+      "提供された画像を確認し、参考スクショ（順位表・厳選ライン）と自分の個体値を見比べて、該当する表・順位・条件を出力してください。",
+      "",
+      "【ルール】",
+      "1. 自分の個体値が画像から読み取れる場合は攻/防/HP（0〜15）を正確に読み取ってください。",
+      "2. 丸数字選択などで指定された個体値がある場合はそれも照合対象に含めてください。",
+      "3. 参考スクショに複数の表やセクションがある場合は、どの表・どの条件の何位（または該当有無）かを明記してください。",
+      "4. 参考スクショの表に載っていない場合は「表外・該当なし」と明記してください。",
+      "5. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
+      json.dumps(
           {
-              "表": e["表"],
-              "順位": e["順位"],
-              "個体値(攻/防/HP)": e["iv_disp"],
-          }
-          for e in all_ref_entries
-      ]
-      st.dataframe(
-          pd.DataFrame(parsed_table), use_container_width=True, hide_index=True
-      )
+              "results": [
+                  {
+                      "target": "対象名（例: 丸数字選択 2/15/11 または スクショ名）",
+                      "iv": "攻/防/HP",
+                      "rank_summary": "該当する表と順位（例: 表2 4位 / 表1 対象外）",
+                      "detail": "補足・条件メモ（簡潔に）",
+                  }
+              ],
+              "notes": "全体メモ（任意）",
+          },
+          ensure_ascii=False,
+      ),
+  ]
+  if pokemon_hint:
+    prompt_lines.insert(1, f"参考情報（URL/条件など）: {pokemon_hint}")
 
-  if ref_crops:
-    for idx, (rf_name, crop_bytes, blk_cnt) in enumerate(ref_crops):
-      left, right = st.columns([1.3, 1.0])
-      with left:
-        st.image(
-            Image.open(io.BytesIO(crop_bytes)),
-            caption=f"見出し下から拡大 #{idx + 1}: {rf_name}（検出{blk_cnt}表）",
-            use_container_width=True,
-        )
-      with right:
-        st.markdown("**見比べ対象（手持ち・選択）**")
-        if has_picked:
-          picked_iv = (
-              cur_atk if cur_atk is not None else "?",
-              cur_def if cur_def is not None else "?",
-              cur_hp if cur_hp is not None else "?",
-          )
-          picked_tuple = (
-              (cur_atk, cur_def, cur_hp)
-              if (
-                  cur_atk is not None
-                  and cur_def is not None
-                  and cur_hp is not None
-              )
-              else None
-          )
-          auto_m = [
-              f"{ent['表']}：{ent['順位']}"
-              for ent in all_ref_entries
-              if ent.get("iv") == picked_tuple
-          ]
-          if picked_tuple in manual_rank_map:
-            extra_txt = f" → {manual_rank_map[picked_tuple]}"
-          elif auto_m:
-            extra_txt = f" → 自動検出: {' / '.join(auto_m)}"
-          else:
-            extra_txt = ""
-          st.info(
-              f"選択個体値：**{picked_iv[0]}/{picked_iv[1]}/{picked_iv[2]}**{extra_txt}"
-          )
-        if my_files:
-          for mf in my_files:
-            m_pil = Image.open(mf)
-            m_iv = extract_iv(m_pil)
-            iv_txt = f"{m_iv[0]}/{m_iv[1]}/{m_iv[2]}" if m_iv else "未検出"
-            m_auto = [
-                f"{ent['表']}：{ent['順位']}"
-                for ent in all_ref_entries
-                if m_iv and ent.get("iv") == m_iv
-            ]
-            if m_iv in manual_rank_map:
-              m_extra = f" → {manual_rank_map[m_iv]}"
-            elif m_auto:
-              m_extra = f" → 自動検出: {' / '.join(m_auto)}"
-            else:
-              m_extra = ""
-            st.image(
-                enhance_for_reading(m_pil),
-                caption=f"{mf.name}（推定 {iv_txt}{m_extra}）",
-                use_container_width=True,
-            )
-        elif not has_picked:
-          st.caption(
-              "丸数字を選ぶか自分のスクショを入れると、拡大画像と並べて見比べられます。"
-          )
-  elif my_files:
-    cols = st.columns(2 if len(my_files) > 1 else 1)
-    for i, mf in enumerate(my_files):
-      with cols[i % len(cols)]:
-        m_pil = Image.open(mf)
-        m_iv = extract_iv(m_pil)
-        iv_txt = f"{m_iv[0]}/{m_iv[1]}/{m_iv[2]}" if m_iv else "未検出"
-        st.image(
-            enhance_for_reading(m_pil),
-            caption=f"{mf.name}（高精細・推定 {iv_txt}）",
-            use_container_width=True,
-        )
+  contents.append("\n".join(prompt_lines))
+
+  for idx, rb in enumerate(ref_bytes_list):
+    contents.append(f"[参考スクショ（順位表・厳選ライン） #{idx + 1}]")
+    contents.append(
+        genai.types.Part.from_bytes(data=rb, mime_type="image/jpeg")
+    )
+
+  for idx, mb in enumerate(my_bytes_list):
+    contents.append(f"[自分のポケモン個体値スクショ #{idx + 1}]")
+    contents.append(
+        genai.types.Part.from_bytes(data=mb, mime_type="image/jpeg")
+    )
+
+  if selected_iv_tuple is not None:
+    contents.append(
+        f"[丸数字選択の個体値] {selected_iv_tuple[0]}/{selected_iv_tuple[1]}/{selected_iv_tuple[2]}"
+    )
+
+  resp = client.models.generate_content(
+      model="gemini-2.5-flash",
+      contents=contents,
+  )
+  raw_text = (resp.text or "").strip()
+
+  cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_text, flags=re.S).strip()
+  try:
+    parsed = json.loads(cleaned)
+    if isinstance(parsed, dict) and isinstance(parsed.get("results"), list):
+      return parsed, raw_text
+  except Exception:
+    pass
+
+  return {
+      "results": [
+          {
+              "target": "AI判定結果",
+              "iv": (
+                  f"{selected_iv_tuple[0]}/{selected_iv_tuple[1]}/{selected_iv_tuple[2]}"
+                  if selected_iv_tuple
+                  else "-"
+              ),
+              "rank_summary": "テキスト出力を確認",
+              "detail": raw_text,
+          }
+      ],
+      "notes": "",
+  }, raw_text
 
 
 def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
@@ -1045,7 +602,7 @@ with c2:
   st.button("✕", on_click=clear_url, use_container_width=True)
 
 ref_files = st.file_uploader(
-    "参考スクショ（順位表・厳選ラインなど・1枚〜複数OK）",
+    "参考スクショ（順位表・厳選ライン・1枚〜複数OK）",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key=f"ref_files_{st.session_state.ref_gen}",
@@ -1076,7 +633,7 @@ if st.session_state.url_history:
 gen = st.session_state.input_gen
 files = st.file_uploader(
     "自分の個体値スクショ（複数OK）",
-    type=["png", "jpg", "jpeg"],
+    type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key=f"files_{gen}",
 )
@@ -1147,8 +704,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
           "iv": (cur_atk, cur_def, cur_hp),
       })
 
+    pokemon_hint = ""
     if url.startswith("http"):
-      with st.spinner("解析中..."):
+      with st.spinner("URLと個体値を解析中..."):
         try:
           ua = (
               "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
@@ -1160,6 +718,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               "html.parser",
           )
           raw_n, p_name, cond, cap, max_pl = extract_info(soup, url)
+          pokemon_hint = f"{p_name} {cond}".strip()
 
           add_url_history(url, p_name)
           st.session_state.last_url = url.strip()
@@ -1169,7 +728,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
           is_9db = "9db.jp" in url
 
           if not rmap and not is_9db and not post_st:
-            st.warning("表が読み取れませんでした。")
+            st.warning("URL先の表が読み取れませんでした。")
           elif items:
             st.subheader(f"🔍 {p_name}")
             if cond:
@@ -1263,20 +822,49 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 pd.DataFrame(rows), use_container_width=True, hide_index=True
             )
         except Exception as e:
-          st.error(f"エラー: {e}")
+          st.error(f"URL解析エラー: {e}")
 
-    render_ref_comparison_section(
-        ref_files, files, cur_atk, cur_def, cur_hp, key_suffix="result"
-    )
-
-if (
-    ref_files
-    or files
-    or cur_atk is not None
-    or cur_def is not None
-    or cur_hp is not None
-):
-  with st.expander("🔍 いつでも参考スクショの順位表＆自分の個体値を見比べる"):
-    render_ref_comparison_section(
-        ref_files, files, cur_atk, cur_def, cur_hp, key_suffix="expander"
-    )
+    if ref_files and (files or has_selected_iv):
+      api_key = get_gemini_api_key()
+      if not api_key:
+        st.warning(
+            "GEMINI_API_KEY が Streamlit Secrets に設定されていないため、AI画像照合はスキップされました。"
+        )
+      else:
+        with st.spinner("Geminiで参考スクショと個体値を自動照合中..."):
+          try:
+            ref_bytes_list = [
+                pil_to_jpeg_bytes(Image.open(rf)) for rf in ref_files
+            ]
+            my_bytes_list = [
+                pil_to_jpeg_bytes(Image.open(mf)) for mf in (files or [])
+            ]
+            sel_tuple = (
+                (cur_atk, cur_def, cur_hp) if has_selected_iv else None
+            )
+            ai_res, _ = ask_gemini_compare(
+                api_key,
+                tuple(ref_bytes_list),
+                tuple(my_bytes_list),
+                sel_tuple,
+                pokemon_hint,
+            )
+            st.markdown("#### 🤖 AI自動照合結果（参考スクショ × 自分の個体値）")
+            res_rows = []
+            for r in ai_res.get("results", []):
+              res_rows.append({
+                  "対象": r.get("target", "-"),
+                  "個体値": r.get("iv", "-"),
+                  "参考スクショ内の順位・該当": r.get("rank_summary", "-"),
+                  "補足": r.get("detail", "-"),
+              })
+            if res_rows:
+              st.dataframe(
+                  pd.DataFrame(res_rows),
+                  use_container_width=True,
+                  hide_index=True,
+              )
+            if ai_res.get("notes"):
+              st.caption(f"メモ：{ai_res['notes']}")
+          except Exception as e:
+            st.error(f"AI照合エラー: {e}")
