@@ -233,13 +233,13 @@ def parse_int(val):
 def get_db():
   try:
     sr = requests.get(
-        "https://pogoapi.net/api/v1/pokemon_stats.json", timeout=10
+        "https://pogoapi.net/api/v1/pokemon_stats.json", timeout=8
     ).json()
     er = requests.get(
-        "https://pogoapi.net/api/v1/pokemon_evolutions.json", timeout=10
+        "https://pogoapi.net/api/v1/pokemon_evolutions.json", timeout=8
     ).json()
     gh = "https://raw.githubusercontent.com/PokeAPI/pokeapi/master/data/v2/csv/pokemon_species_names.csv"
-    jt = requests.get(gh, timeout=10).text
+    jt = requests.get(gh, timeout=8).text
 
     st_m = {
         x["pokemon_name"]: (
@@ -381,7 +381,7 @@ def query_9db_single_iv(base_url, ia, id_, ih):
       " Safari/604.1"
   )
   soup = BeautifulSoup(
-      requests.get(target_url, headers={"User-Agent": ua}, timeout=15).content,
+      requests.get(target_url, headers={"User-Agent": ua}, timeout=10).content,
       "html.parser",
   )
 
@@ -444,14 +444,13 @@ def get_gemini_api_key():
 
 
 def enhance_for_digits(pil_img):
-  """数字の輪郭をはっきりさせて499と277などの誤読を減らす"""
   sharp = pil_img.filter(ImageFilter.SHARPEN)
-  sharp = ImageEnhance.Contrast(sharp).enhance(1.25)
-  sharp = ImageEnhance.Sharpness(sharp).enhance(1.5)
+  sharp = ImageEnhance.Contrast(sharp).enhance(1.2)
+  sharp = ImageEnhance.Sharpness(sharp).enhance(1.4)
   return sharp
 
 
-def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=95):
+def pil_to_jpeg_bytes(pil_img, max_side=1600, quality=88):
   img = pil_img.convert("RGB")
   w, h = img.size
   if max(w, h) > max_side:
@@ -461,33 +460,26 @@ def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=95):
         Image.Resampling.LANCZOS,
     )
   buf = io.BytesIO()
-  img.save(buf, format="JPEG", quality=quality, subsampling=0)
+  img.save(buf, format="JPEG", quality=quality)
   return buf.getvalue()
 
 
 def build_rank_image_variants(pil_img):
+  """高速化のため、横長3列のときだけ3分割＋元画像の計4枚に絞る"""
   img = pil_img.convert("RGB")
   w, h = img.size
   variants = [
-      ("元画像（くっきり補正）", pil_to_jpeg_bytes(enhance_for_digits(img), max_side=2400))
+      ("元画像", pil_to_jpeg_bytes(enhance_for_digits(img), max_side=1600))
   ]
-  if w >= h * 1.15:
+  if w >= h * 1.2:
     thirds = [
-        ("左の表（拡大）", (0, 0, int(w * 0.36), h)),
-        ("中央の表（拡大）", (int(w * 0.32), 0, int(w * 0.68), h)),
-        ("右の表（拡大）", (int(w * 0.64), 0, w, h)),
+        ("左の表", (0, 0, int(w * 0.36), h)),
+        ("中央の表", (int(w * 0.32), 0, int(w * 0.68), h)),
+        ("右の表", (int(w * 0.64), 0, w, h)),
     ]
     for label, box in thirds:
       crop = enhance_for_digits(img.crop(box))
-      variants.append((label, pil_to_jpeg_bytes(crop, max_side=2200)))
-  else:
-    halves = [
-        ("上半分（拡大）", (0, 0, w, int(h * 0.55))),
-        ("下半分（拡大）", (0, int(h * 0.45), w, h)),
-    ]
-    for label, box in halves:
-      crop = enhance_for_digits(img.crop(box))
-      variants.append((label, pil_to_jpeg_bytes(crop, max_side=2200)))
+      variants.append((label, pil_to_jpeg_bytes(crop, max_side=1500)))
   return variants
 
 
@@ -497,7 +489,7 @@ def crop_iv_gauge_bytes(pil_img):
   crop = enhance_for_digits(
       img.crop((int(w * 0.04), int(h * 0.58), int(w * 0.62), int(h * 0.90)))
   )
-  return pil_to_jpeg_bytes(crop, max_side=1600)
+  return pil_to_jpeg_bytes(crop, max_side=1200)
 
 
 def _parse_json_dict(raw_text):
@@ -519,10 +511,7 @@ def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
   contents = [
       "\n".join([
           (
-              "あなたはポケモンGOの個体値（こうげき・ぼうぎょ・HPの3本ゲージ、各0〜15）を読み取る専門家です。"
-          ),
-          (
-              "各スクショのゲージの長さ・目盛り（3分割のバーで1本あたり5、全体で15）を正確に見て、0〜15の整数で読み取ってください。"
+              "ポケモンGOの個体値（こうげき・ぼうぎょ・HPの3本ゲージ、各0〜15）を正確に読み取ってください。"
           ),
           "必ず以下のJSON形式のみで返答してください。",
           json.dumps(
@@ -530,11 +519,10 @@ def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
                   "shots": [
                       {
                           "name": "ファイル名",
-                          "pokemon": "ポケモン名（分かれば）",
+                          "pokemon": "ポケモン名",
                           "atk": 0,
                           "def": 2,
                           "hp": 15,
-                          "iv": "0/2/15",
                       }
                   ]
               },
@@ -545,11 +533,6 @@ def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
   for item_json in shot_payloads_tuple:
     obj = json.loads(item_json)
     contents.append(f"[スクショ: {obj['name']}]")
-    contents.append(
-        genai.types.Part.from_bytes(
-            data=bytes.fromhex(obj["full_hex"]), mime_type="image/jpeg"
-        )
-    )
     contents.append(
         genai.types.Part.from_bytes(
             data=bytes.fromhex(obj["crop_hex"]), mime_type="image/jpeg"
@@ -576,43 +559,27 @@ def ask_gemini_check_in_image(
 
   contents = []
   prompt_lines = [
-      "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-      (
-          "貼り付けられた「順位表・個体値一覧の画像（および拡大画像）」の中にある表・順位・個体値・CP/PLと、"
-      ),
-      "ユーザーが指定した個体値を1つずつ厳密に見比べてください。",
-      "",
-      "【数字読み取り＆照合の厳守ルール】",
-      (
-          "1. 画像内の数字（順位、個体値、CP、PLなど）は絶対に推測で書き換えず、拡大画像も含めて1桁ずつ目視で正確に読み取ってください（例: 4と2、9と7の混同に注意）。"
-      ),
-      (
-          "2. 「あり」と判定してよいのは、攻・防・HPの3つの数字が画像内の行と完全に一致する場合のみです。少しでも違う数字なら「あり」にしないでください。"
-      ),
-      (
-          "3. 完全に一致する行がない場合でも、攻・防・HPのいずれかが ±1 だけズレている個体値が画像内にあれば、found は「なし」にしつつ、detail に「1ずれ候補: 攻/防/HP（何位・どの表）」と具体的に書いてください。"
-      ),
-      (
-          "4. 画像から対象ポケモン名やリーグ上限CP（例: 1500, 2500）が読み取れたら pokemon と cp_cap にも入れてください（不明なら空文字やnull）。"
-      ),
-      (
-          "5. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。"
-      ),
+      "ポケモンGOの個体値・順位表照合アシスタントです。画像内の表と指定個体値を照合してください。",
+      "【厳守ルール】",
+      "1. 数字は1桁ずつ目視で正確に読み取ってください（4と2、9と7などの混同に注意）。",
+      "2. 攻・防・HPの3つが完全一致する行だけを「あり」としてください。",
+      "3. 1だけズレている個体値があれば「なし」のまま detail に「1ずれ候補: 攻/防/HP（順位・表）」を書いてください。",
+      "4. 必ずJSON形式のみで返答してください。",
       json.dumps(
           {
-              "pokemon": "対象ポケモン名（分かれば）",
+              "pokemon": "対象ポケモン名",
               "cp_cap": 1500,
               "results": [
                   {
                       "source": "指定元",
                       "iv": "攻/防/HP",
                       "found": "あり / なし",
-                      "rank": "完全一致時の順位（例: 4位 / 該当なし）",
-                      "location": "画像内のどこにあるか（例: 中央の表 39件）",
-                      "detail": "1ずれ候補やCP/PL・条件などのメモ",
+                      "rank": "順位（例: 4位 / 該当なし）",
+                      "location": "画像内のどこ（例: 中央の表）",
+                      "detail": "1ずれ候補やCP/PLメモ",
                   }
               ],
-              "summary": "全体確認まとめ",
+              "summary": "まとめ",
           },
           ensure_ascii=False,
       ),
@@ -667,16 +634,10 @@ def ask_gemini_compare_url_text(
 
   contents = [
       "\n".join([
-          "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-          "貼られたURLのページ内容と、ユーザーが指定した個体値を見比べてください。",
-          "【厳守ルール】",
-          (
-              "1. 「あり」と判定してよいのは、攻・防・HPの3つがページ内の表記と完全に一致する場合のみです。"
-          ),
-          (
-              "2. 1だけズレている個体値があれば、found は「なし」にしつつ detail に「1ずれ候補」を書いてください。"
-          ),
-          "3. 数字は推測せず正確に書いてください。必ず以下のJSON形式のみで返答してください。",
+          "URLのページ内容と指定個体値を照合してください。",
+          "1. 攻・防・HPが完全一致するものだけ「あり」にしてください。",
+          "2. 1ずれ候補があれば「なし」のまま detail に書いてください。",
+          "3. 必ずJSON形式のみで返答してください。",
           json.dumps(
               {
                   "results": [
@@ -684,18 +645,18 @@ def ask_gemini_compare_url_text(
                           "source": "指定元",
                           "iv": "攻/防/HP",
                           "found": "あり / なし",
-                          "rank": "完全一致時の順位（例: 3位 / 該当なし）",
-                          "location": "URLページ内のどこ・どの条件か",
-                          "detail": "1ずれ候補やCP/PL・条件などのメモ",
+                          "rank": "順位（例: 3位 / 該当なし）",
+                          "location": "URL内のどこ・条件",
+                          "detail": "1ずれ候補やメモ",
                       }
                   ],
-                  "summary": "URL照合まとめ",
+                  "summary": "まとめ",
               },
               ensure_ascii=False,
           ),
       ]),
-      f"[貼られたURL] {url_str}",
-      f"[URLページのテキスト抜粋]\n{(page_excerpt or '')[:12000]}",
+      f"[URL] {url_str}",
+      f"[抜粋]\n{(page_excerpt or '')[:8000]}",
   ]
   if target_ivs_tuple:
     lines = ["[確認したい個体値一覧]"]
@@ -1023,21 +984,14 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       for f in files:
         img = Image.open(f).convert("RGB")
         pil_shots.append((f.name, img))
-        full_b = pil_to_jpeg_bytes(img, max_side=1600)
         crop_b = crop_iv_gauge_bytes(img)
         shot_payloads.append(
-            json.dumps(
-                {
-                    "name": f.name,
-                    "full_hex": full_b.hex(),
-                    "crop_hex": crop_b.hex(),
-                }
-            )
+            json.dumps({"name": f.name, "crop_hex": crop_b.hex()})
         )
 
       ai_shots = []
       if api_key:
-        with st.spinner("自分の個体値スクショのゲージを読み取り中..."):
+        with st.spinner("スクショを高速読み取り中..."):
           try:
             ai_shots = ask_gemini_read_my_screenshots(
                 api_key, tuple(shot_payloads)
@@ -1079,10 +1033,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       else:
         target_json_list.append(
             json.dumps(
-                {
-                    "label": it["src"],
-                    "iv": "読み取り失敗",
-                },
+                {"label": it["src"], "iv": "読み取り失敗"},
                 ensure_ascii=False,
             )
         )
@@ -1102,7 +1053,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               " Safari/604.1"
           )
           resp_web = requests.get(
-              url.strip(), headers={"User-Agent": ua}, timeout=15
+              url.strip(), headers={"User-Agent": ua}, timeout=10
           )
           soup = BeautifulSoup(resp_web.content, "html.parser")
           raw_n, p_name, cond, cap, max_pl = extract_info(soup, url.strip())
@@ -1182,7 +1133,12 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 continue
 
               ps = calc_pre_evo_limit_text(
-                  post_st, pre_n, pre_st, iv, cap, pl_num if pl_num is not None else max_pl
+                  post_st,
+                  pre_n,
+                  pre_st,
+                  iv,
+                  cap,
+                  pl_num if pl_num is not None else max_pl,
               )
 
               rows.append({
@@ -1198,7 +1154,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             )
 
           if api_key:
-            with st.spinner("貼ったURLの内容と個体値を見比べ中..."):
+            with st.spinner("URL内容と照合中..."):
               page_text = soup.get_text("\n", strip=True)
               url_ai_res = ask_gemini_compare_url_text(
                   api_key,
@@ -1244,7 +1200,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       if not api_key:
         st.error("GEMINI_API_KEY が Streamlit Secrets に設定されていません。")
       else:
-        with st.spinner("順位表の拡大画像と個体値を見比べ中..."):
+        with st.spinner("画像と個体値を高速照合中..."):
           try:
             rank_variants = []
             for rf in ref_files:
@@ -1263,7 +1219,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             except Exception:
               det_cap_int = None
 
-            post_st, pre_n, pre_st = find_stats(det_poke) if det_poke else (None, "", None)
+            post_st, pre_n, pre_st = (
+                find_stats(det_poke) if det_poke else (None, "", None)
+            )
             if pre_st:
               cap_disp = f"CP{det_cap_int} " if det_cap_int else ""
               st.caption(
