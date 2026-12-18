@@ -398,26 +398,28 @@ def ask_gemini_compare(
 
   contents = []
   prompt_lines = [
-      "あなたはポケモンGOの個体値・厳選ライン照合アシスタントです。",
-      "提供された画像を確認し、参考スクショ（順位表・厳選ライン）と自分の個体値を見比べて、該当する表・順位・条件を出力してください。",
+      "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
+      "「答え側の画像（参考スクショ：順位表・厳選ライン）」と、",
+      "「自分で選んだ個体値（丸数字選択）」および「自分で送ったスクショ（自分のポケモン個体値スクショ）」を",
+      "1つずつ丁寧に見比べて、どこに・何位にあるかを判定してください。",
       "",
-      "【ルール】",
-      "1. 自分の個体値が画像から読み取れる場合は攻/防/HP（0〜15）を正確に読み取ってください。",
-      "2. 丸数字選択などで指定された個体値がある場合はそれも照合対象に含めてください。",
-      "3. 参考スクショに複数の表やセクションがある場合は、どの表・どの条件の何位（または該当有無）かを明記してください。",
-      "4. 参考スクショの表に載っていない場合は「表外・該当なし」と明記してください。",
+      "【必ず守るルール】",
+      "1. 丸数字選択の個体値がある場合は、必ず1件の照合対象として含め、答えスクショのどの表・どの枠・何位（または該当なし）にあるかを明記してください。",
+      "2. 自分の個体値スクショがある場合は、各スクショから攻/防/HP（0〜15）を読み取り、同じく答えスクショのどの表・何位（または該当なし）にあるかを明記してください。",
+      "3. 答えスクショに複数の表やセクション・条件がある場合は、「表1（条件A）：3位」「表2（条件B）：載っていない」のように、どこにあるか・ないかを具体的に書いてください。",
+      "4. 順位や個体値が一致するものがあれば、表名・順位・CPやPLなどの補足も書いてください。",
       "5. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
       json.dumps(
           {
               "results": [
                   {
-                      "target": "対象名（例: 丸数字選択 2/15/11 または スクショ名）",
-                      "iv": "攻/防/HP",
-                      "rank_summary": "該当する表と順位（例: 表2 4位 / 表1 対象外）",
-                      "detail": "補足・条件メモ（簡潔に）",
+                      "target": "丸数字選択 または 自分のスクショ名",
+                      "iv": "攻/防/HP（例: 2/15/11）",
+                      "where_and_rank": "どこに・何位にあるか（例: 左の表 4位 / 右の表 該当なし）",
+                      "detail": "見比べた詳細メモ（表の条件、CP/PL、近い順位など）",
                   }
               ],
-              "notes": "全体メモ（任意）",
+              "notes": "全体まとめ・見比べたポイント（任意）",
           },
           ensure_ascii=False,
       ),
@@ -428,20 +430,22 @@ def ask_gemini_compare(
   contents.append("\n".join(prompt_lines))
 
   for idx, rb in enumerate(ref_bytes_list):
-    contents.append(f"[参考スクショ（順位表・厳選ライン） #{idx + 1}]")
+    contents.append(f"[答えスクショ（順位表・厳選ライン） #{idx + 1}]")
     contents.append(
         genai.types.Part.from_bytes(data=rb, mime_type="image/jpeg")
     )
 
   for idx, mb in enumerate(my_bytes_list):
-    contents.append(f"[自分のポケモン個体値スクショ #{idx + 1}]")
+    contents.append(f"[自分で送ったスクショ（自分の個体値） #{idx + 1}]")
     contents.append(
         genai.types.Part.from_bytes(data=mb, mime_type="image/jpeg")
     )
 
   if selected_iv_tuple is not None:
     contents.append(
-        f"[丸数字選択の個体値] {selected_iv_tuple[0]}/{selected_iv_tuple[1]}/{selected_iv_tuple[2]}"
+        "[自分で選んだ個体値（丸数字選択）] "
+        f"こうげき={selected_iv_tuple[0]}, ぼうぎょ={selected_iv_tuple[1]}, HP={selected_iv_tuple[2]} "
+        f"（{selected_iv_tuple[0]}/{selected_iv_tuple[1]}/{selected_iv_tuple[2]}）"
     )
 
   resp = client.models.generate_content(
@@ -461,13 +465,13 @@ def ask_gemini_compare(
   return {
       "results": [
           {
-              "target": "AI判定結果",
+              "target": "AI見比べ結果",
               "iv": (
                   f"{selected_iv_tuple[0]}/{selected_iv_tuple[1]}/{selected_iv_tuple[2]}"
                   if selected_iv_tuple
                   else "-"
               ),
-              "rank_summary": "テキスト出力を確認",
+              "where_and_rank": "テキスト出力を確認",
               "detail": raw_text,
           }
       ],
@@ -602,14 +606,14 @@ with c2:
   st.button("✕", on_click=clear_url, use_container_width=True)
 
 ref_files = st.file_uploader(
-    "参考スクショ（順位表・厳選ライン・1枚〜複数OK）",
+    "答えスクショ（順位表・厳選ライン・1枚〜複数OK）",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key=f"ref_files_{st.session_state.ref_gen}",
 )
 if ref_files:
   st.button(
-      "🖼️ 参考スクショを消す",
+      "🖼️ 答えスクショを消す",
       on_click=clear_ref_shots,
       use_container_width=True,
   )
@@ -632,7 +636,7 @@ if st.session_state.url_history:
 
 gen = st.session_state.input_gen
 files = st.file_uploader(
-    "自分の個体値スクショ（複数OK）",
+    "自分で送るスクショ（自分の個体値・複数OK）",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key=f"files_{gen}",
@@ -691,9 +695,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
   sync_qp_from_state()
 
   if not url.startswith("http") and not ref_files:
-    st.error("URLを入力するか、参考スクショを入れてください。")
+    st.error("URLを入力するか、答えスクショを入れてください。")
   elif not files and not has_selected_iv and not ref_files:
-    st.error("画像を入れるか、こうげき・ぼうぎょ・HPを0〜15で選んでください。")
+    st.error("スクショを入れるか、こうげき・ぼうぎょ・HPを0〜15で選んでください。")
   else:
     items = [
         {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
@@ -828,10 +832,10 @@ if st.button("一括判定する", type="primary", use_container_width=True):
       api_key = get_gemini_api_key()
       if not api_key:
         st.warning(
-            "GEMINI_API_KEY が Streamlit Secrets に設定されていないため、AI画像照合はスキップされました。"
+            "GEMINI_API_KEY が Streamlit Secrets に設定されていないため、AI見比べはスキップされました。"
         )
       else:
-        with st.spinner("Geminiで参考スクショと個体値を自動照合中..."):
+        with st.spinner("答えスクショと（自分のスクショ・丸数字選択）を見比べ中..."):
           try:
             ref_bytes_list = [
                 pil_to_jpeg_bytes(Image.open(rf)) for rf in ref_files
@@ -849,14 +853,15 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 sel_tuple,
                 pokemon_hint,
             )
-            st.markdown("#### 🤖 AI自動照合結果（参考スクショ × 自分の個体値）")
+            st.markdown("#### 🔍 AI見比べ結果（答えスクショ × 自分のスクショ／丸数字選択）")
             res_rows = []
             for r in ai_res.get("results", []):
+              where_rank = r.get("where_and_rank", r.get("rank_summary", "-"))
               res_rows.append({
-                  "対象": r.get("target", "-"),
+                  "比較元": r.get("target", "-"),
                   "個体値": r.get("iv", "-"),
-                  "参考スクショ内の順位・該当": r.get("rank_summary", "-"),
-                  "補足": r.get("detail", "-"),
+                  "どこに・何位にあるか": where_rank,
+                  "詳細メモ": r.get("detail", "-"),
               })
             if res_rows:
               st.dataframe(
@@ -865,6 +870,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                   hide_index=True,
               )
             if ai_res.get("notes"):
-              st.caption(f"メモ：{ai_res['notes']}")
+              st.caption(f"まとめ：{ai_res['notes']}")
           except Exception as e:
-            st.error(f"AI照合エラー: {e}")
+            st.error(f"AI見比べエラー: {e}")
