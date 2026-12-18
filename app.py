@@ -133,7 +133,10 @@ def extract_best_rank_num(rank_str):
 
 
 def consider_best_iv(iv_str, rank_str, source_label, where_label):
-  iv_match = re.fullmatch(r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*", str(iv_str or ""))
+  iv_match = re.fullmatch(
+      r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*",
+      str(iv_str or ""),
+  )
   if not iv_match:
     return
   tup = (int(iv_match.group(1)), int(iv_match.group(2)), int(iv_match.group(3)))
@@ -476,8 +479,12 @@ def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
   client = genai.Client(api_key=api_key)
   contents = [
       "\n".join([
-          "あなたはポケモンGOの個体値（こうげき・ぼうぎょ・HPの3本ゲージ、各0〜15）を読み取る専門家です。",
-          "各スクショのゲージの長さ・目盛り（3分割のバーで1本あたり5、全体で15）を正確に見て、0〜15の整数で読み取ってください。",
+          (
+              "あなたはポケモンGOの個体値（こうげき・ぼうぎょ・HPの3本ゲージ、各0〜15）を読み取る専門家です。"
+          ),
+          (
+              "各スクショのゲージの長さ・目盛り（3分割のバーで1本あたり5、全体で15）を正確に見て、0〜15の整数で読み取ってください。"
+          ),
           "必ず以下のJSON形式のみで返答してください。",
           json.dumps(
               {
@@ -531,14 +538,22 @@ def ask_gemini_check_in_image(
   contents = []
   prompt_lines = [
       "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-      "貼り付けられた「順位表・個体値一覧の画像（および分割拡大画像）」の中にある表・順位・個体値と、",
+      (
+          "貼り付けられた「順位表・個体値一覧の画像（および分割拡大画像）」の中にある表・順位・個体値と、"
+      ),
       "ユーザーが指定した個体値を1つずつ厳密に見比べてください。",
       "",
       "【厳守ルール】",
-      "1. 「あり」と判定してよいのは、攻・防・HPの3つの数字が画像内の行と完全に一致する場合のみです。少しでも違う数字なら「あり」にしないでください。",
-      "2. 完全に一致する行がない場合でも、攻・防・HPのいずれかが ±1 だけズレている個体値が画像内にあれば、found は「なし」にしつつ、detail に「1ずれ候補: 攻/防/HP（何位・どの表）」と具体的に書いてください。",
+      (
+          "1. 「あり」と判定してよいのは、攻・防・HPの3つの数字が画像内の行と完全に一致する場合のみです。少しでも違う数字なら「あり」にしないでください。"
+      ),
+      (
+          "2. 完全に一致する行がない場合でも、攻・防・HPのいずれかが ±1 だけズレている個体値が画像内にあれば、found は「なし」にしつつ、detail に「1ずれ候補: 攻/防/HP（何位・どの表）」と具体的に書いてください。"
+      ),
       "3. 画像内のどの表・何位にあるかを正確に書いてください。",
-      "4. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
+      (
+          "4. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。"
+      ),
       json.dumps(
           {
               "results": [
@@ -607,8 +622,12 @@ def ask_gemini_compare_url_text(
           "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
           "貼られたURLのページ内容と、ユーザーが指定した個体値を見比べてください。",
           "【厳守ルール】",
-          "1. 「あり」と判定してよいのは、攻・防・HPの3つがページ内の表記と完全に一致する場合のみです。",
-          "2. 1だけズレている個体値があれば、found は「なし」にしつつ detail に「1ずれ候補」を書いてください。",
+          (
+              "1. 「あり」と判定してよいのは、攻・防・HPの3つがページ内の表記と完全に一致する場合のみです。"
+          ),
+          (
+              "2. 1だけズレている個体値があれば、found は「なし」にしつつ detail に「1ずれ候補」を書いてください。"
+          ),
           "3. 必ず以下のJSON形式のみで返答してください。",
           json.dumps(
               {
@@ -875,7 +894,14 @@ with clear_sel_col:
     st.rerun()
 
 if st.session_state.saved_ivs:
-  st.caption("📌 保存した個体値（1つずつ確認・削除できます）")
+  h_col1, h_col2 = st.columns([4, 2])
+  with h_col1:
+    st.caption("📌 保存した個体値（1つずつ・まとめて消せます）")
+  with h_col2:
+    if st.button("🗑️ 保存を全削除", key="del_all_saved_ivs", use_container_width=True):
+      st.session_state.saved_ivs = []
+      st.rerun()
+
   for idx, siv in enumerate(list(st.session_state.saved_ivs)):
     sc1, sc2 = st.columns([5, 1])
     with sc1:
@@ -1083,7 +1109,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 pl_num = parse_pl(inf["pl"])
                 after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
                 rank_disp = f"{inf['r']}位"
-                consider_best_iv(ivs, rank_disp, it["src"], f"URL表（{p_name}）")
+                consider_best_iv(
+                    ivs, rank_disp, it["src"], f"URL表（{p_name}）"
+                )
               elif is_9db:
                 res_9db = query_9db_single_iv(url.strip(), *iv)
                 if res_9db:
