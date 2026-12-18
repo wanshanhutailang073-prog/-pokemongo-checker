@@ -41,6 +41,8 @@ if "last_url" not in st.session_state:
   st.session_state.last_url = ""
 if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
+if "saved_ivs" not in st.session_state:
+  st.session_state.saved_ivs = []
 
 qp = st.query_params
 for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
@@ -60,7 +62,7 @@ def sync_qp_from_state():
       del st.query_params[k]
 
 
-def reset_inputs():
+def reset_current_selection():
   st.session_state.input_gen += 1
   st.session_state.iv_atk = None
   st.session_state.iv_def = None
@@ -68,6 +70,11 @@ def reset_inputs():
   for k in ("atk", "def", "hp"):
     if k in st.query_params:
       del st.query_params[k]
+
+
+def reset_all_inputs():
+  reset_current_selection()
+  st.session_state.saved_ivs = []
 
 
 def clear_ref_shots():
@@ -78,13 +85,13 @@ def on_url_change():
   new_url = st.session_state.url_input.strip()
   if new_url != st.session_state.last_url:
     st.session_state.last_url = new_url
-    reset_inputs()
+    reset_current_selection()
 
 
 def clear_url():
   st.session_state.url_input = ""
   st.session_state.last_url = ""
-  reset_inputs()
+  reset_current_selection()
 
 
 def on_history_pick():
@@ -92,7 +99,7 @@ def on_history_pick():
   if picked and picked != st.session_state.url_input:
     st.session_state.url_input = picked
     st.session_state.last_url = picked
-    reset_inputs()
+    reset_current_selection()
   st.session_state.history_picker = ""
 
 
@@ -104,6 +111,14 @@ def add_url_history(u, label):
   hist = [x for x in st.session_state.url_history if x["url"] != u]
   hist.insert(0, {"url": u, "label": disp})
   st.session_state.url_history = hist[:25]
+
+
+def save_iv_tuple(iv_tuple):
+  if not iv_tuple or len(iv_tuple) != 3:
+    return
+  tup = (int(iv_tuple[0]), int(iv_tuple[1]), int(iv_tuple[2]))
+  if tup not in st.session_state.saved_ivs:
+    st.session_state.saved_ivs.append(tup)
 
 
 CPM = {
@@ -387,60 +402,62 @@ def pil_to_jpeg_bytes(pil_img, max_side=1600):
 
 
 @st.cache_data(ttl=3600)
-def ask_gemini_image_rank(
+def ask_gemini_check_in_image(
     api_key,
-    rank_img_bytes_list,
-    iv_img_bytes_list,
-    user_ivs_list,
+    rank_img_bytes_tuple,
+    iv_img_bytes_tuple,
+    target_ivs_tuple,
 ):
   client = genai.Client(api_key=api_key)
 
   contents = []
   prompt_lines = [
       "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-      "貼り付けられた「順位表・厳選ラインの画像」と、",
-      "ユーザーが指定した個体値（スクショから読み取った個体値、または自分で選んだ/打った個体値）を見比べて、",
-      "画像内のどこに・何位にあるかを判定してください。",
+      "貼り付けられた「順位表・個体値一覧の画像」の中にある順位や個体値と、",
+      "ユーザーが選んだ／保存した個体値（または自分の個体値スクショ）を見比べて、",
+      "画像の中にその個体値や順位があるか・何位にあるかを確認してください。",
       "",
       "【必ず守るルール】",
-      "1. 渡されたすべての個体値（スクショ由来の個体値、自分で選んだ/打った個体値）を1つずつ順位表画像と見比べてください。",
-      "2. 順位表画像に複数の表や枠・条件がある場合は、どの表・どの枠の何位（または該当なし）かを具体的に書いてください。",
-      "3. 画像に載っていない個体値の場合は「表外・該当なし」と明記してください。",
+      "1. 画像内にある順位・個体値・条件・表（複数ある場合はそれぞれの表や位置）を正確に読み取ってください。",
+      "2. 指定された各個体値（例: 2/15/11）が画像の中に「あるか／ないか」「何位か」「画像内のどこにあるか」を1件ずつ確認してください。",
+      "3. 画像の中に載っていない場合は「画像内に該当なし」と明確に書いてください。",
       "4. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
       json.dumps(
           {
               "results": [
                   {
-                      "source": "指定元（例: 自分で選んだ/打った個体値 または スクショ名）",
+                      "source": "指定元（例: 保存した個体値 / 丸数字選択 / 自分のスクショ名）",
                       "iv": "攻/防/HP",
-                      "rank": "何位（例: 4位 / 該当なし）",
+                      "found": "あり / なし",
+                      "rank": "何位（例: 3位 / 該当なし）",
                       "location": "画像内のどこにあるか（例: 上の表・左側の枠）",
-                      "detail": "補足メモ（CP/PLや条件など）",
+                      "detail": "見比べたメモ（条件やCP/PLなど）",
                   }
               ],
-              "summary": "全体まとめ（任意）",
+              "summary": "全体確認まとめ（任意）",
           },
           ensure_ascii=False,
       ),
   ]
   contents.append("\n".join(prompt_lines))
 
-  for idx, rb in enumerate(rank_img_bytes_list):
-    contents.append(f"[順位表・厳選ライン画像 #{idx + 1}]")
+  for idx, rb in enumerate(rank_img_bytes_tuple):
+    contents.append(f"[貼り付けられた順位表・個体値画像 #{idx + 1}]")
     contents.append(
         genai.types.Part.from_bytes(data=rb, mime_type="image/jpeg")
     )
 
-  for idx, ib in enumerate(iv_img_bytes_list):
+  for idx, ib in enumerate(iv_img_bytes_tuple):
     contents.append(f"[自分の個体値スクショ #{idx + 1}]")
     contents.append(
         genai.types.Part.from_bytes(data=ib, mime_type="image/jpeg")
     )
 
-  if user_ivs_list:
-    lines = ["[自分で入れた／選んだ／打った個体値]"]
-    for item in user_ivs_list:
-      lines.append(f"- {item['label']}: {item['iv']}")
+  if target_ivs_tuple:
+    lines = ["[確認したい個体値一覧]"]
+    for item_json in target_ivs_tuple:
+      obj = json.loads(item_json)
+      lines.append(f"- {obj['label']}: {obj['iv']}")
     contents.append("\n".join(lines))
 
   resp = client.models.generate_content(
@@ -460,8 +477,9 @@ def ask_gemini_image_rank(
   return {
       "results": [
           {
-              "source": "AI判定結果",
-              "iv": ", ".join(x["iv"] for x in user_ivs_list) if user_ivs_list else "-",
+              "source": "AI確認結果",
+              "iv": "-",
+              "found": "-",
               "rank": "テキスト出力を確認",
               "location": "-",
               "detail": raw_text,
@@ -641,30 +659,6 @@ render_circle_iv_selector(
     gen,
 )
 
-with st.expander("⌨️ 自分で数字を打って個体値を入れる（0〜15）", expanded=False):
-  t1, t2, t3 = st.columns(3)
-  with t1:
-    typed_atk = st.text_input("こうげき", key=f"typed_atk_{gen}", placeholder="0〜15")
-  with t2:
-    typed_def = st.text_input("ぼうぎょ", key=f"typed_def_{gen}", placeholder="0〜15")
-  with t3:
-    typed_hp = st.text_input("HP", key=f"typed_hp_{gen}", placeholder="0〜15")
-
-
-def parse_iv_num(val_str):
-  s = (val_str or "").strip()
-  if s.isdigit():
-    n = int(s)
-    if 0 <= n <= 15:
-      return n
-  return None
-
-
-t_atk = parse_iv_num(typed_atk if "typed_atk" in locals() else "")
-t_def = parse_iv_num(typed_def if "typed_def" in locals() else "")
-t_hp = parse_iv_num(typed_hp if "typed_hp" in locals() else "")
-has_typed_iv = t_atk is not None and t_def is not None and t_hp is not None
-
 qp_now = st.query_params
 cur_atk = (
     int(qp_now["atk"])
@@ -691,17 +685,47 @@ cur_hp = (
 has_selected_iv = (
     cur_atk is not None and cur_def is not None and cur_hp is not None
 )
+
+save_col, clear_sel_col = st.columns(2)
+with save_col:
+  if st.button(
+      "💾 この個体値を保存",
+      use_container_width=True,
+      disabled=not has_selected_iv,
+  ):
+    save_iv_tuple((cur_atk, cur_def, cur_hp))
+    reset_current_selection()
+    st.rerun()
+with clear_sel_col:
+  if st.button(
+      "🧹 選択クリア",
+      use_container_width=True,
+  ):
+    reset_current_selection()
+    st.rerun()
+
+if st.session_state.saved_ivs:
+  st.caption("📌 保存した個体値（1つずつ確認・削除できます）")
+  for idx, siv in enumerate(list(st.session_state.saved_ivs)):
+    sc1, sc2 = st.columns([5, 1])
+    with sc1:
+      st.write(f"・ **{siv[0]}/{siv[1]}/{siv[2]}**")
+    with sc2:
+      if st.button("削除", key=f"del_siv_{idx}", use_container_width=True):
+        st.session_state.saved_ivs.pop(idx)
+        st.rerun()
+
 has_any_iv_touch = (
     cur_atk is not None
     or cur_def is not None
     or cur_hp is not None
-    or has_typed_iv
+    or bool(st.session_state.saved_ivs)
 )
 
 if files or has_any_iv_touch:
   st.button(
-      "🧹 クリア",
-      on_click=reset_inputs,
+      "🗑️ 入力・保存をすべてリセット",
+      on_click=reset_all_inputs,
       use_container_width=True,
   )
 
@@ -716,26 +740,25 @@ if st.button("一括判定する", type="primary", use_container_width=True):
   use_url = url.strip().startswith("http")
   use_ref_img = bool(ref_files)
 
+  iv_candidates = []
+  for siv in st.session_state.saved_ivs:
+    iv_candidates.append({"src": "保存した個体値", "iv": siv})
+  if has_selected_iv:
+    cand_now = (cur_atk, cur_def, cur_hp)
+    if not any(x["iv"] == cand_now for x in iv_candidates):
+      iv_candidates.append({"src": "丸数字選択", "iv": cand_now})
+
   if not use_url and not use_ref_img:
-    st.error("URLを貼るか、順位表の画像を貼り付けてください。")
-  elif not files and not has_selected_iv and not has_typed_iv:
+    st.error("URLを入れるか、順位表の画像を貼り付けてください。")
+  elif not files and not iv_candidates:
     st.error(
-        "自分の個体値スクショを入れるか、丸数字または手入力で攻・防・HP（0〜15）を指定してください。"
+        "自分の個体値スクショを入れるか、丸数字で個体値を選んでください（保存してもOK）。"
     )
   else:
     items = [
         {"src": f.name, "iv": extract_iv(Image.open(f))} for f in (files or [])
     ]
-    if has_selected_iv:
-      items.append({
-          "src": "丸数字選択",
-          "iv": (cur_atk, cur_def, cur_hp),
-      })
-    if has_typed_iv:
-      items.append({
-          "src": "手入力",
-          "iv": (t_atk, t_def, t_hp),
-      })
+    items.extend(iv_candidates)
 
     if use_url:
       with st.spinner("URLと個体値を解析中..."):
@@ -746,7 +769,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               " Safari/604.1"
           )
           soup = BeautifulSoup(
-              requests.get(url.strip(), headers={"User-Agent": ua}, timeout=15).content,
+              requests.get(
+                  url.strip(), headers={"User-Agent": ua}, timeout=15
+              ).content,
               "html.parser",
           )
           raw_n, p_name, cond, cap, max_pl = extract_info(soup, url.strip())
@@ -862,47 +887,53 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             "GEMINI_API_KEY が Streamlit Secrets に設定されていません。"
         )
       else:
-        with st.spinner("貼り付けた画像と個体値を見比べて順位を判定中..."):
+        with st.spinner("画像内の個体値・順位と見比べて確認中..."):
           try:
-            rank_bytes_list = [
+            rank_bytes_tuple = tuple(
                 pil_to_jpeg_bytes(Image.open(rf)) for rf in ref_files
-            ]
-            iv_bytes_list = [
+            )
+            iv_bytes_tuple = tuple(
                 pil_to_jpeg_bytes(Image.open(mf)) for mf in (files or [])
-            ]
-            user_ivs_list = []
+            )
+            target_json_list = []
             for it in items:
               if it["iv"] is not None:
-                user_ivs_list.append({
-                    "label": it["src"],
-                    "iv": f"{it['iv'][0]}/{it['iv'][1]}/{it['iv'][2]}",
-                })
-              else:
-                user_ivs_list.append({
-                    "label": it["src"],
-                    "iv": "画像から自動抽出（スクショ参照）",
-                })
-
-            ai_res, _ = ask_gemini_image_rank(
-                api_key,
-                tuple(rank_bytes_list),
-                tuple(iv_bytes_list),
-                tuple(
-                    f"{x['label']}:{x['iv']}" for x in user_ivs_list
+                target_json_list.append(
+                    json.dumps(
+                        {
+                            "label": it["src"],
+                            "iv": f"{it['iv'][0]}/{it['iv'][1]}/{it['iv'][2]}",
+                        },
+                        ensure_ascii=False,
+                    )
                 )
-                and tuple(
-                    json.dumps(x, ensure_ascii=False) for x in user_ivs_list
-                ),
+              else:
+                target_json_list.append(
+                    json.dumps(
+                        {
+                            "label": it["src"],
+                            "iv": "画像から自動読み取り",
+                        },
+                        ensure_ascii=False,
+                    )
+                )
+
+            ai_res, _ = ask_gemini_check_in_image(
+                api_key,
+                rank_bytes_tuple,
+                iv_bytes_tuple,
+                tuple(target_json_list),
             )
-            st.subheader("🖼️ 画像と個体値の見比べ結果")
+            st.subheader("🖼️ 画像内の順位・個体値との照合結果")
             res_rows = []
             for r in ai_res.get("results", []):
               res_rows.append({
-                  "個体値の指定元": r.get("source", "-"),
+                  "指定元": r.get("source", "-"),
                   "個体値": r.get("iv", "-"),
+                  "画像内にあるか": r.get("found", "-"),
                   "順位": r.get("rank", "-"),
                   "画像内のどこ": r.get("location", "-"),
-                  "補足": r.get("detail", "-"),
+                  "メモ": r.get("detail", "-"),
               })
             if res_rows:
               st.dataframe(
