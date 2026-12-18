@@ -43,6 +43,8 @@ if "history_picker" not in st.session_state:
   st.session_state.history_picker = ""
 if "saved_ivs" not in st.session_state:
   st.session_state.saved_ivs = []
+if "best_iv_record" not in st.session_state:
+  st.session_state.best_iv_record = None
 
 qp = st.query_params
 for k, sk in [("atk", "iv_atk"), ("def", "iv_def"), ("hp", "iv_hp")]:
@@ -75,6 +77,7 @@ def reset_current_selection():
 def reset_all_inputs():
   reset_current_selection()
   st.session_state.saved_ivs = []
+  st.session_state.best_iv_record = None
 
 
 def clear_ref_shots():
@@ -119,6 +122,37 @@ def save_iv_tuple(iv_tuple):
   tup = (int(iv_tuple[0]), int(iv_tuple[1]), int(iv_tuple[2]))
   if tup not in st.session_state.saved_ivs:
     st.session_state.saved_ivs.append(tup)
+
+
+def extract_best_rank_num(rank_str):
+  m = re.search(r"(\d+)\s*位", str(rank_str or ""))
+  if m:
+    return int(m.group(1))
+  m2 = re.search(r"(\d+)", str(rank_str or ""))
+  return int(m2.group(1)) if m2 else None
+
+
+def consider_best_iv(iv_str, rank_str, source_label, where_label):
+  iv_match = re.fullmatch(r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*", str(iv_str or ""))
+  if not iv_match:
+    return
+  tup = (int(iv_match.group(1)), int(iv_match.group(2)), int(iv_match.group(3)))
+  if not all(0 <= x <= 15 for x in tup):
+    return
+  r_num = extract_best_rank_num(rank_str)
+  if r_num is None or r_num <= 0:
+    return
+
+  cur = st.session_state.best_iv_record
+  if cur is None or r_num < cur["rank_num"]:
+    st.session_state.best_iv_record = {
+        "iv_tuple": tup,
+        "iv_str": f"{tup[0]}/{tup[1]}/{tup[2]}",
+        "rank_num": r_num,
+        "rank_str": f"{r_num}位",
+        "source": source_label,
+        "where": where_label,
+    }
 
 
 CPM = {
@@ -402,7 +436,6 @@ def pil_to_jpeg_bytes(pil_img, max_side=2400, quality=92):
 
 
 def build_rank_image_variants(pil_img):
-  """横長・3列並びの順位表画像にも対応できるよう、元画像＋3分割クロップを返す"""
   img = pil_img.convert("RGB")
   w, h = img.size
   variants = [("元画像", pil_to_jpeg_bytes(img, max_side=2400))]
@@ -419,7 +452,6 @@ def build_rank_image_variants(pil_img):
 
 
 def crop_iv_gauge_bytes(pil_img):
-  """個体値ゲージ部分を切り抜いた画像も用意してAI読み取り精度を上げる"""
   img = pil_img.convert("RGB")
   w, h = img.size
   crop = img.crop((int(w * 0.04), int(h * 0.58), int(w * 0.62), int(h * 0.90)))
@@ -441,13 +473,11 @@ def _parse_json_dict(raw_text):
 
 @st.cache_data(ttl=3600)
 def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
-  """自分の個体値スクショから、こうげき/ぼうぎょ/HP（0〜15）をAIで正確に読み取る"""
   client = genai.Client(api_key=api_key)
   contents = [
       "\n".join([
           "あなたはポケモンGOの個体値（こうげき・ぼうぎょ・HPの3本ゲージ、各0〜15）を読み取る専門家です。",
           "各スクショのゲージの長さ・目盛り（3分割のバーで1本あたり5、全体で15）を正確に見て、0〜15の整数で読み取ってください。",
-          "空（0）なら0、満タン（赤/オレンジで右端まで）なら15、途中なら目盛り位置から0〜15を判定してください。",
           "必ず以下のJSON形式のみで返答してください。",
           json.dumps(
               {
@@ -502,15 +532,13 @@ def ask_gemini_check_in_image(
   prompt_lines = [
       "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
       "貼り付けられた「順位表・個体値一覧の画像（および分割拡大画像）」の中にある表・順位・個体値と、",
-      "ユーザーが指定した個体値（スクショから読み取った個体値、保存した個体値、丸数字選択）を",
-      "1つずつ厳密に見比べてください。",
+      "ユーザーが指定した個体値を1つずつ厳密に見比べてください。",
       "",
-      "【必ず守るルール】",
-      "1. まず画像内の各表（例: 左の表・中央の表・右の表）の行にある「順位」「個体値（攻 防 HP）」「CP」「PL」を漏れなく確認してください。",
-      "2. 指定された各個体値（例: 2/15/11）が、どの表の・何位（全体順位や表内順位）・どの行にあるかを正確に判定してください。",
-      "3. 攻/防/HPが完全一致する行が画像内にある場合は必ず「あり」とし、表名と順位を書いてください。",
-      "4. 完全一致がない場合でも、近い個体値があれば detail に書いてください。",
-      "5. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
+      "【厳守ルール】",
+      "1. 「あり」と判定してよいのは、攻・防・HPの3つの数字が画像内の行と完全に一致する場合のみです。少しでも違う数字なら「あり」にしないでください。",
+      "2. 完全に一致する行がない場合でも、攻・防・HPのいずれかが ±1 だけズレている個体値が画像内にあれば、found は「なし」にしつつ、detail に「1ずれ候補: 攻/防/HP（何位・どの表）」と具体的に書いてください。",
+      "3. 画像内のどの表・何位にあるかを正確に書いてください。",
+      "4. 必ず以下のJSON形式のみで返答してください（余計な文章やマークダウン装飾は不要）。",
       json.dumps(
           {
               "results": [
@@ -518,9 +546,9 @@ def ask_gemini_check_in_image(
                       "source": "指定元",
                       "iv": "攻/防/HP",
                       "found": "あり / なし",
-                      "rank": "何位（例: 4位 / 該当なし）",
+                      "rank": "完全一致時の順位（例: 4位 / 該当なし）",
                       "location": "画像内のどこにあるか（例: 中央の表 39件）",
-                      "detail": "見比べたメモ（CP/PLや条件、近い個体値など）",
+                      "detail": "1ずれ候補やCP/PL・条件などのメモ",
                   }
               ],
               "summary": "全体確認まとめ",
@@ -577,9 +605,11 @@ def ask_gemini_compare_url_text(
   contents = [
       "\n".join([
           "あなたはポケモンGOの個体値・順位表照合アシスタントです。",
-          "貼られたURLのページ内容と、ユーザーが指定した個体値を見比べて、",
-          "そのURLのページ内に該当する個体値や順位があるか・何位にあるかを確認してください。",
-          "必ず以下のJSON形式のみで返答してください。",
+          "貼られたURLのページ内容と、ユーザーが指定した個体値を見比べてください。",
+          "【厳守ルール】",
+          "1. 「あり」と判定してよいのは、攻・防・HPの3つがページ内の表記と完全に一致する場合のみです。",
+          "2. 1だけズレている個体値があれば、found は「なし」にしつつ detail に「1ずれ候補」を書いてください。",
+          "3. 必ず以下のJSON形式のみで返答してください。",
           json.dumps(
               {
                   "results": [
@@ -587,9 +617,9 @@ def ask_gemini_compare_url_text(
                           "source": "指定元",
                           "iv": "攻/防/HP",
                           "found": "あり / なし",
-                          "rank": "何位（例: 3位 / 該当なし）",
+                          "rank": "完全一致時の順位（例: 3位 / 該当なし）",
                           "location": "URLページ内のどこ・どの条件か",
-                          "detail": "見比べたメモ",
+                          "detail": "1ずれ候補やCP/PL・条件などのメモ",
                       }
                   ],
                   "summary": "URL照合まとめ",
@@ -855,11 +885,27 @@ if st.session_state.saved_ivs:
         st.session_state.saved_ivs.pop(idx)
         st.rerun()
 
+if st.session_state.best_iv_record:
+  b = st.session_state.best_iv_record
+  st.info(
+      f"🏆 **自動保存された最高順位個体値**：**{b['iv_str']}**（**{b['rank_str']}** / {b['source']}・{b['where']}）"
+  )
+  b1, b2 = st.columns(2)
+  with b1:
+    if st.button("📌 保存リストに追加", use_container_width=True):
+      save_iv_tuple(b["iv_tuple"])
+      st.rerun()
+  with b2:
+    if st.button("✖️ 最高順位記録を消す", use_container_width=True):
+      st.session_state.best_iv_record = None
+      st.rerun()
+
 has_any_iv_touch = (
     cur_atk is not None
     or cur_def is not None
     or cur_hp is not None
     or bool(st.session_state.saved_ivs)
+    or bool(st.session_state.best_iv_record)
 )
 
 if files or has_any_iv_touch:
@@ -896,7 +942,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
         "自分の個体値スクショを入れるか、丸数字で個体値を選んでください（保存してもOK）。"
     )
   else:
-    # 自分の個体値スクショの読み取り（AI優先＋フォールバック）
     shot_items = []
     if files:
       shot_payloads = []
@@ -1038,6 +1083,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                 pl_num = parse_pl(inf["pl"])
                 after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
                 rank_disp = f"{inf['r']}位"
+                consider_best_iv(ivs, rank_disp, it["src"], f"URL表（{p_name}）")
               elif is_9db:
                 res_9db = query_9db_single_iv(url.strip(), *iv)
                 if res_9db:
@@ -1048,6 +1094,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
                       else res_9db["cp"]
                   )
                   rank_disp = res_9db["rank_disp"]
+                  consider_best_iv(ivs, rank_disp, it["src"], f"9db（{p_name}）")
               else:
                 rows.append({
                     "元": it["src"],
@@ -1102,12 +1149,19 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               st.markdown("##### 🤖 URL内容との見比べ結果")
               url_rows = []
               for r in url_ai_res.get("results", []):
+                found_val = str(r.get("found", "")).strip()
+                rank_val = r.get("rank", "-")
+                iv_val = r.get("iv", "-")
+                loc_val = r.get("location", "-")
+                src_val = r.get("source", "-")
+                if found_val == "あり":
+                  consider_best_iv(iv_val, rank_val, src_val, f"URL:{loc_val}")
                 url_rows.append({
-                    "指定元": r.get("source", "-"),
-                    "個体値": r.get("iv", "-"),
-                    "URL内にあるか": r.get("found", "-"),
-                    "順位": r.get("rank", "-"),
-                    "URL内のどこ": r.get("location", "-"),
+                    "指定元": src_val,
+                    "個体値": iv_val,
+                    "完全一致": found_val or "-",
+                    "順位": rank_val,
+                    "URL内のどこ": loc_val,
                     "メモ": r.get("detail", "-"),
                 })
               if url_rows:
@@ -1143,12 +1197,19 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             )
             img_rows = []
             for r in img_ai_res.get("results", []):
+              found_val = str(r.get("found", "")).strip()
+              rank_val = r.get("rank", "-")
+              iv_val = r.get("iv", "-")
+              loc_val = r.get("location", "-")
+              src_val = r.get("source", "-")
+              if found_val == "あり":
+                consider_best_iv(iv_val, rank_val, src_val, f"画像:{loc_val}")
               img_rows.append({
-                  "指定元": r.get("source", "-"),
-                  "個体値": r.get("iv", "-"),
-                  "画像内にあるか": r.get("found", "-"),
-                  "順位": r.get("rank", "-"),
-                  "画像内のどこ": r.get("location", "-"),
+                  "指定元": src_val,
+                  "個体値": iv_val,
+                  "完全一致": found_val or "-",
+                  "順位": rank_val,
+                  "画像内のどこ": loc_val,
                   "メモ": r.get("detail", "-"),
               })
             if img_rows:
@@ -1161,3 +1222,9 @@ if st.button("一括判定する", type="primary", use_container_width=True):
               st.caption(f"画像まとめ：{img_ai_res['summary']}")
           except Exception as e:
             st.error(f"画像照合エラー: {e}")
+
+    if st.session_state.best_iv_record:
+      b = st.session_state.best_iv_record
+      st.success(
+          f"🏆 **ヒットした中で一番いい順位**：**{b['iv_str']}**（**{b['rank_str']}** / {b['source']}・{b['where']}）を保存したよ！"
+      )
