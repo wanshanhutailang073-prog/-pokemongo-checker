@@ -24,11 +24,25 @@ st.markdown(
         padding-left: 0.65rem;
         padding-right: 0.65rem;
     }
+    div[data-testid="stRadio"] > div {
+        flex-direction: row;
+        gap: 0.4rem;
+    }
+    div[data-testid="stRadio"] > div > label {
+        flex: 1;
+        justify-content: center;
+        border: 1px solid rgba(150,150,150,0.45);
+        border-radius: 999px;
+        padding: 0.35rem 0.6rem;
+        margin: 0;
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
+if "view_mode" not in st.session_state:
+  st.session_state.view_mode = "個体値チェッカー"
 if "url_input" not in st.session_state:
   st.session_state.url_input = ""
 if "url_history" not in st.session_state:
@@ -74,14 +88,15 @@ def reset_current_selection():
       del st.query_params[k]
 
 
-def reset_all_inputs():
-  reset_current_selection()
-  st.session_state.saved_ivs = []
-  st.session_state.best_iv_record = None
-
-
 def clear_ref_shots():
   st.session_state.ref_gen += 1
+
+
+def reset_all_inputs():
+  reset_current_selection()
+  clear_ref_shots()
+  st.session_state.saved_ivs = []
+  st.session_state.best_iv_record = None
 
 
 def on_url_change():
@@ -97,13 +112,17 @@ def clear_url():
   reset_current_selection()
 
 
-def on_history_pick():
-  picked = st.session_state.get("history_picker", "")
+def apply_history_url(picked):
+  picked = (picked or "").strip()
   if picked and picked != st.session_state.url_input:
     st.session_state.url_input = picked
     st.session_state.last_url = picked
     reset_current_selection()
   st.session_state.history_picker = ""
+
+
+def on_history_pick():
+  apply_history_url(st.session_state.get("history_picker", ""))
 
 
 def add_url_history(u, label):
@@ -748,449 +767,516 @@ def render_circle_iv_selector(atk_v, def_v, hp_v, gen_num):
 
 st.subheader("個体値一括チェッカー")
 
-c1, c2 = st.columns([6, 1])
-with c1:
-  url = st.text_input(
-      "URL",
-      key="url_input",
-      on_change=on_url_change,
-      placeholder="URLを貼り付け",
-      label_visibility="collapsed",
-  )
-with c2:
-  st.button("✕", on_click=clear_url, use_container_width=True)
-
-ref_files = st.file_uploader(
-    "順位表・厳選ラインの画像を貼り付け（1枚〜複数OK）",
-    type=["png", "jpg", "jpeg", "webp"],
-    accept_multiple_files=True,
-    key=f"ref_files_{st.session_state.ref_gen}",
-)
-if ref_files:
-  st.button(
-      "🖼️ 貼った画像を消す",
-      on_click=clear_ref_shots,
-      use_container_width=True,
-  )
-
-if st.session_state.url_history:
-  hist_map = {
-      item["url"]: item["label"] for item in st.session_state.url_history
-  }
-  hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
-  st.selectbox(
-      "🕒 使ったURLの履歴",
-      options=hist_urls,
-      key="history_picker",
-      on_change=on_history_pick,
-      format_func=lambda u: (
-          "履歴からポケモンを選ぶ..." if u == "" else hist_map.get(u, u)
-      ),
-      label_visibility="collapsed",
-  )
-
-gen = st.session_state.input_gen
-files = st.file_uploader(
-    "自分の個体値スクショ（複数OK）",
-    type=["png", "jpg", "jpeg", "webp"],
-    accept_multiple_files=True,
-    key=f"files_{gen}",
+# 上部の切り替え選択肢（個体値チェッカー / 履歴）
+view_mode = st.radio(
+    "表示モード",
+    options=["個体値チェッカー", "履歴"],
+    key="view_mode",
+    horizontal=True,
+    label_visibility="collapsed",
 )
 
-render_circle_iv_selector(
-    st.session_state.iv_atk,
-    st.session_state.iv_def,
-    st.session_state.iv_hp,
-    gen,
-)
-
-qp_now = st.query_params
-cur_atk = (
-    int(qp_now["atk"])
-    if "atk" in qp_now
-    and qp_now["atk"].isdigit()
-    and 0 <= int(qp_now["atk"]) <= 15
-    else st.session_state.iv_atk
-)
-cur_def = (
-    int(qp_now["def"])
-    if "def" in qp_now
-    and qp_now["def"].isdigit()
-    and 0 <= int(qp_now["def"]) <= 15
-    else st.session_state.iv_def
-)
-cur_hp = (
-    int(qp_now["hp"])
-    if "hp" in qp_now
-    and qp_now["hp"].isdigit()
-    and 0 <= int(qp_now["hp"]) <= 15
-    else st.session_state.iv_hp
-)
-
-has_selected_iv = (
-    cur_atk is not None and cur_def is not None and cur_hp is not None
-)
-
-save_col, clear_sel_col = st.columns(2)
-with save_col:
-  if st.button(
-      "💾 この個体値を保存",
-      use_container_width=True,
-      disabled=not has_selected_iv,
-  ):
-    save_iv_tuple((cur_atk, cur_def, cur_hp))
-    reset_current_selection()
-    st.rerun()
-with clear_sel_col:
-  if st.button(
-      "🧹 選択クリア",
-      use_container_width=True,
-  ):
-    reset_current_selection()
-    st.rerun()
-
-if st.session_state.saved_ivs:
-  h_col1, h_col2 = st.columns([4, 2])
-  with h_col1:
-    st.caption("📌 保存した個体値（1つずつ・まとめて消せます）")
-  with h_col2:
+if view_mode == "履歴":
+  st.markdown("#### 📌 保存した個体値")
+  if not st.session_state.saved_ivs:
+    st.caption("保存した個体値はありません。")
+  else:
     if st.button(
-        "🗑️ 保存を全削除", key="del_all_saved_ivs", use_container_width=True
+        "🗑️ 保存個体値を全削除",
+        key="hist_del_all_saved_ivs",
+        use_container_width=True,
     ):
       st.session_state.saved_ivs = []
       st.rerun()
+    for idx, siv in enumerate(list(st.session_state.saved_ivs)):
+      sc1, sc2 = st.columns([5, 1])
+      with sc1:
+        st.write(f"・ **{siv[0]}/{siv[1]}/{siv[2]}**")
+      with sc2:
+        if st.button("削除", key=f"hist_del_siv_{idx}", use_container_width=True):
+          st.session_state.saved_ivs.pop(idx)
+          st.rerun()
 
-  for idx, siv in enumerate(list(st.session_state.saved_ivs)):
-    sc1, sc2 = st.columns([5, 1])
-    with sc1:
-      st.write(f"・ **{siv[0]}/{siv[1]}/{siv[2]}**")
-    with sc2:
-      if st.button("削除", key=f"del_siv_{idx}", use_container_width=True):
-        st.session_state.saved_ivs.pop(idx)
-        st.rerun()
-
-if st.session_state.best_iv_record:
-  b = st.session_state.best_iv_record
-  st.info(
-      f"🏆 **自動保存された最高順位個体値**：**{b['iv_str']}**（**{b['rank_str']}** /"
-      f" {b['source']}・{b['where']}）"
-  )
-  b1, b2 = st.columns(2)
-  with b1:
-    if st.button("📌 保存リストに追加", use_container_width=True):
-      save_iv_tuple(b["iv_tuple"])
-      st.rerun()
-  with b2:
-    if st.button("✖️ 最高順位記録を消す", use_container_width=True):
+  if st.session_state.best_iv_record:
+    b = st.session_state.best_iv_record
+    st.info(
+        f"🏆 **最高順位記録**：**{b['iv_str']}**（**{b['rank_str']}** /"
+        f" {b['source']}・{b['where']}）"
+    )
+    if st.button(
+        "✖️ 最高順位記録を消す",
+        key="hist_del_best",
+        use_container_width=True,
+    ):
       st.session_state.best_iv_record = None
       st.rerun()
 
-has_any_iv_touch = (
-    cur_atk is not None
-    or cur_def is not None
-    or cur_hp is not None
-    or bool(st.session_state.saved_ivs)
-    or bool(st.session_state.best_iv_record)
-)
+  st.markdown("---")
+  st.markdown("#### 🕒 URL履歴（タップで貼り付け）")
+  if not st.session_state.url_history:
+    st.caption("URL履歴はありません。")
+  else:
+    if st.button(
+        "🗑️ URL履歴を一括削除",
+        key="hist_del_all_urls",
+        use_container_width=True,
+    ):
+      st.session_state.url_history = []
+      st.rerun()
+    for idx, item in enumerate(st.session_state.url_history):
+      uc1, uc2 = st.columns([5, 1])
+      with uc1:
+        if st.button(
+            item["label"],
+            key=f"hist_use_url_{idx}",
+            use_container_width=True,
+        ):
+          apply_history_url(item["url"])
+          st.session_state.view_mode = "個体値チェッカー"
+          st.rerun()
+        st.caption(item["url"])
+      with uc2:
+        if st.button("消す", key=f"hist_rm_url_{idx}", use_container_width=True):
+          st.session_state.url_history.pop(idx)
+          st.rerun()
 
-if files or has_any_iv_touch:
-  st.button(
-      "🗑️ 入力・保存をすべてリセット",
-      on_click=reset_all_inputs,
-      use_container_width=True,
+else:
+  c1, c2 = st.columns([6, 1])
+  with c1:
+    url = st.text_input(
+        "URL",
+        key="url_input",
+        on_change=on_url_change,
+        placeholder="URLを貼り付け",
+        label_visibility="collapsed",
+    )
+  with c2:
+    st.button("✕", on_click=clear_url, use_container_width=True)
+
+  ref_files = st.file_uploader(
+      "順位表・厳選ラインの画像を貼り付け（1枚〜複数OK）",
+      type=["png", "jpg", "jpeg", "webp"],
+      accept_multiple_files=True,
+      key=f"ref_files_{st.session_state.ref_gen}",
+  )
+  if ref_files:
+    st.button(
+        "🖼️ 貼った画像を消す",
+        on_click=clear_ref_shots,
+        use_container_width=True,
+    )
+
+  if st.session_state.url_history:
+    hist_map = {
+        item["url"]: item["label"] for item in st.session_state.url_history
+    }
+    hist_urls = [""] + [item["url"] for item in st.session_state.url_history]
+    st.selectbox(
+        "🕒 使ったURLの履歴",
+        options=hist_urls,
+        key="history_picker",
+        on_change=on_history_pick,
+        format_func=lambda u: (
+            "履歴からポケモンを選ぶ..." if u == "" else hist_map.get(u, u)
+        ),
+        label_visibility="collapsed",
+    )
+
+  gen = st.session_state.input_gen
+  files = st.file_uploader(
+      "自分の個体値スクショ（複数OK）",
+      type=["png", "jpg", "jpeg", "webp"],
+      accept_multiple_files=True,
+      key=f"files_{gen}",
   )
 
-st.write("")
+  render_circle_iv_selector(
+      st.session_state.iv_atk,
+      st.session_state.iv_def,
+      st.session_state.iv_hp,
+      gen,
+  )
 
-if st.button("一括判定する", type="primary", use_container_width=True):
-  st.session_state.iv_atk = cur_atk
-  st.session_state.iv_def = cur_def
-  st.session_state.iv_hp = cur_hp
-  sync_qp_from_state()
+  qp_now = st.query_params
+  cur_atk = (
+      int(qp_now["atk"])
+      if "atk" in qp_now
+      and qp_now["atk"].isdigit()
+      and 0 <= int(qp_now["atk"]) <= 15
+      else st.session_state.iv_atk
+  )
+  cur_def = (
+      int(qp_now["def"])
+      if "def" in qp_now
+      and qp_now["def"].isdigit()
+      and 0 <= int(qp_now["def"]) <= 15
+      else st.session_state.iv_def
+  )
+  cur_hp = (
+      int(qp_now["hp"])
+      if "hp" in qp_now
+      and qp_now["hp"].isdigit()
+      and 0 <= int(qp_now["hp"]) <= 15
+      else st.session_state.iv_hp
+  )
 
-  use_url = url.strip().startswith("http")
-  use_ref_img = bool(ref_files)
-  api_key = get_gemini_api_key()
+  has_selected_iv = (
+      cur_atk is not None and cur_def is not None and cur_hp is not None
+  )
 
-  iv_candidates = []
-  for siv in st.session_state.saved_ivs:
-    iv_candidates.append({"src": "保存した個体値", "iv": siv})
-  if has_selected_iv:
-    cand_now = (cur_atk, cur_def, cur_hp)
-    if not any(x["iv"] == cand_now for x in iv_candidates):
-      iv_candidates.append({"src": "丸数字選択", "iv": cand_now})
+  save_col, clear_sel_col = st.columns(2)
+  with save_col:
+    if st.button(
+        "💾 この個体値を保存",
+        use_container_width=True,
+        disabled=not has_selected_iv,
+    ):
+      save_iv_tuple((cur_atk, cur_def, cur_hp))
+      reset_current_selection()
+      st.rerun()
+  with clear_sel_col:
+    if st.button(
+        "🧹 選択クリア",
+        use_container_width=True,
+    ):
+      reset_current_selection()
+      st.rerun()
 
-  if not use_url and not use_ref_img:
-    st.error("URLを入れるか、順位表の画像を貼り付けてください。")
-  elif not files and not iv_candidates:
-    st.error(
-        "自分の個体値スクショを入れるか、丸数字で個体値を選んでください（保存してもOK）。"
+  if st.session_state.saved_ivs:
+    st.caption(
+        "📌 保存した個体値："
+        + " / ".join(
+            f"{a}/{d}/{h}" for a, d, h in st.session_state.saved_ivs
+        )
     )
-  else:
-    shot_items = []
-    if files:
-      shot_payloads = []
-      pil_shots = []
-      for f in files:
-        img = Image.open(f).convert("RGB")
-        pil_shots.append((f.name, img))
-        crop_b = crop_iv_gauge_bytes(img)
-        shot_payloads.append(
-            json.dumps({"name": f.name, "crop_hex": crop_b.hex()})
-        )
 
-      ai_shots = []
-      if api_key:
-        with st.spinner("スクショを高速読み取り中..."):
-          try:
-            ai_shots = ask_gemini_read_my_screenshots(
-                api_key, tuple(shot_payloads)
-            )
-          except Exception:
-            ai_shots = []
+  if st.session_state.best_iv_record:
+    b = st.session_state.best_iv_record
+    st.info(
+        f"🏆 **自動保存された最高順位個体値**：**{b['iv_str']}**（**{b['rank_str']}** /"
+        f" {b['source']}・{b['where']}）"
+    )
+    b1, b2 = st.columns(2)
+    with b1:
+      if st.button("📌 保存リストに追加", use_container_width=True):
+        save_iv_tuple(b["iv_tuple"])
+        st.rerun()
+    with b2:
+      if st.button("✖️ 最高順位記録を消す", use_container_width=True):
+        st.session_state.best_iv_record = None
+        st.rerun()
 
-      for idx, (fname, img) in enumerate(pil_shots):
-        iv_tup = None
-        poke_label = ""
-        if idx < len(ai_shots):
-          s = ai_shots[idx]
-          poke_label = (s.get("pokemon") or "").strip()
-          try:
-            a, d, h = int(s["atk"]), int(s["def"]), int(s["hp"])
-            if 0 <= a <= 15 and 0 <= d <= 15 and 0 <= h <= 15:
-              iv_tup = (a, d, h)
-          except Exception:
-            iv_tup = None
-        if iv_tup is None:
-          iv_tup = extract_iv_fallback(img)
-        src_disp = f"{fname}（{poke_label}）" if poke_label else fname
-        shot_items.append({"src": src_disp, "iv": iv_tup})
+  has_any_iv_touch = (
+      cur_atk is not None
+      or cur_def is not None
+      or cur_hp is not None
+      or bool(st.session_state.saved_ivs)
+      or bool(st.session_state.best_iv_record)
+      or bool(ref_files)
+  )
 
-    items = shot_items + iv_candidates
+  if files or has_any_iv_touch:
+    st.button(
+        "🗑️ 入力・保存をすべてリセット",
+        on_click=reset_all_inputs,
+        use_container_width=True,
+    )
 
-    target_json_list = []
-    for it in items:
-      if it["iv"] is not None:
-        target_json_list.append(
-            json.dumps(
-                {
-                    "label": it["src"],
-                    "iv": f"{it['iv'][0]}/{it['iv'][1]}/{it['iv'][2]}",
-                },
-                ensure_ascii=False,
-            )
-        )
-      else:
-        target_json_list.append(
-            json.dumps(
-                {"label": it["src"], "iv": "読み取り失敗"},
-                ensure_ascii=False,
-            )
-        )
-    target_ivs_tuple = tuple(target_json_list)
+  st.write("")
 
-    # =========================
-    # 1. URL判定セクション（AI不使用・表/9db計算のみ）
-    # =========================
-    if use_url:
-      st.markdown("---")
-      st.header("🌐 URL判定の結果")
-      with st.spinner("URLと個体値を解析中..."):
-        try:
-          ua = (
-              "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
-              " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
-              " Safari/604.1"
+  if st.button("一括判定する", type="primary", use_container_width=True):
+    st.session_state.iv_atk = cur_atk
+    st.session_state.iv_def = cur_def
+    st.session_state.iv_hp = cur_hp
+    sync_qp_from_state()
+
+    use_url = url.strip().startswith("http")
+    use_ref_img = bool(ref_files)
+    api_key = get_gemini_api_key()
+
+    iv_candidates = []
+    for siv in st.session_state.saved_ivs:
+      iv_candidates.append({"src": "保存した個体値", "iv": siv})
+    if has_selected_iv:
+      cand_now = (cur_atk, cur_def, cur_hp)
+      if not any(x["iv"] == cand_now for x in iv_candidates):
+        iv_candidates.append({"src": "丸数字選択", "iv": cand_now})
+
+    if not use_url and not use_ref_img:
+      st.error("URLを入れるか、順位表の画像を貼り付けてください。")
+    elif not files and not iv_candidates:
+      st.error(
+          "自分の個体値スクショを入れるか、丸数字で個体値を選んでください（保存してもOK）。"
+      )
+    else:
+      shot_items = []
+      if files:
+        shot_payloads = []
+        pil_shots = []
+        for f in files:
+          img = Image.open(f).convert("RGB")
+          pil_shots.append((f.name, img))
+          crop_b = crop_iv_gauge_bytes(img)
+          shot_payloads.append(
+              json.dumps({"name": f.name, "crop_hex": crop_b.hex()})
           )
-          resp_web = requests.get(
-              url.strip(), headers={"User-Agent": ua}, timeout=10
+
+        ai_shots = []
+        if api_key:
+          with st.spinner("スクショを高速読み取り中..."):
+            try:
+              ai_shots = ask_gemini_read_my_screenshots(
+                  api_key, tuple(shot_payloads)
+              )
+            except Exception:
+              ai_shots = []
+
+        for idx, (fname, img) in enumerate(pil_shots):
+          iv_tup = None
+          poke_label = ""
+          if idx < len(ai_shots):
+            s = ai_shots[idx]
+            poke_label = (s.get("pokemon") or "").strip()
+            try:
+              a, d, h = int(s["atk"]), int(s["def"]), int(s["hp"])
+              if 0 <= a <= 15 and 0 <= d <= 15 and 0 <= h <= 15:
+                iv_tup = (a, d, h)
+            except Exception:
+              iv_tup = None
+          if iv_tup is None:
+            iv_tup = extract_iv_fallback(img)
+          src_disp = f"{fname}（{poke_label}）" if poke_label else fname
+          shot_items.append({"src": src_disp, "iv": iv_tup})
+
+      items = shot_items + iv_candidates
+
+      target_json_list = []
+      for it in items:
+        if it["iv"] is not None:
+          target_json_list.append(
+              json.dumps(
+                  {
+                      "label": it["src"],
+                      "iv": f"{it['iv'][0]}/{it['iv'][1]}/{it['iv'][2]}",
+                  },
+                  ensure_ascii=False,
+              )
           )
-          soup = BeautifulSoup(resp_web.content, "html.parser")
-          raw_n, p_name, cond, cap, max_pl = extract_info(soup, url.strip())
+        else:
+          target_json_list.append(
+              json.dumps(
+                  {"label": it["src"], "iv": "読み取り失敗"},
+                  ensure_ascii=False,
+              )
+          )
+      target_ivs_tuple = tuple(target_json_list)
 
-          add_url_history(url.strip(), p_name)
-          st.session_state.last_url = url.strip()
+      # =========================
+      # 1. URL判定セクション（AI不使用・表/9db計算のみ）
+      # =========================
+      if use_url:
+        st.markdown("---")
+        st.header("🌐 URL判定の結果")
+        with st.spinner("URLと個体値を解析中..."):
+          try:
+            ua = (
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"
+                " AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148"
+                " Safari/604.1"
+            )
+            resp_web = requests.get(
+                url.strip(), headers={"User-Agent": ua}, timeout=10
+            )
+            soup = BeautifulSoup(resp_web.content, "html.parser")
+            raw_n, p_name, cond, cap, max_pl = extract_info(soup, url.strip())
 
-          post_st, pre_n, pre_st = find_stats(raw_n)
-          rmap = parse_rank_table(soup)
-          is_9db = "9db.jp" in url.strip()
+            add_url_history(url.strip(), p_name)
+            st.session_state.last_url = url.strip()
 
-          if not rmap and not is_9db and not post_st:
-            st.warning("URL先の表が読み取れませんでした。")
-          elif items:
-            st.subheader(f"🔍 {p_name}")
-            if cond:
-              st.caption(f"条件：{cond}")
+            post_st, pre_n, pre_st = find_stats(raw_n)
+            rmap = parse_rank_table(soup)
+            is_9db = "9db.jp" in url.strip()
 
-            if cap and pre_st and rmap:
-              cps = []
-              for iv_k, v in rmap.items():
-                pl_num = parse_pl(v["pl"])
-                if pl_num is not None:
-                  cps.append(calc_cp(*pre_st, *iv_k, pl_num))
-              if cps:
-                st.warning(
-                    f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
-                    f" {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！"
-                )
-                st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
+            if not rmap and not is_9db and not post_st:
+              st.warning("URL先の表が読み取れませんでした。")
+            elif items:
+              st.subheader(f"🔍 {p_name}")
+              if cond:
+                st.caption(f"条件：{cond}")
 
-            rows = []
-            for it in items:
-              iv = it["iv"]
-              if not iv:
-                rows.append({
-                    "元": it["src"],
-                    "個体値": "-",
-                    "順位": "-",
-                    "進化前上限": "-",
-                    "進化後CP": "-",
-                })
-                continue
-
-              ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
-              pl_num = None
-              after_cp = "-"
-              rank_disp = "-"
-
-              if iv in rmap:
-                inf = rmap[iv]
-                pl_num = parse_pl(inf["pl"])
-                after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
-                rank_disp = f"{inf['r']}位"
-                consider_best_iv(
-                    ivs, rank_disp, it["src"], f"URL表（{p_name}）"
-                )
-              elif is_9db:
-                res_9db = query_9db_single_iv(url.strip(), *iv)
-                if res_9db:
-                  pl_num = res_9db["pl"]
-                  after_cp = (
-                      f"{res_9db['cp']} (PL{pl_num:g})"
-                      if pl_num is not None
-                      else res_9db["cp"]
+              if cap and pre_st and rmap:
+                cps = []
+                for iv_k, v in rmap.items():
+                  pl_num = parse_pl(v["pl"])
+                  if pl_num is not None:
+                    cps.append(calc_cp(*pre_st, *iv_k, pl_num))
+                if cps:
+                  st.warning(
+                      f"⚠️ **進化前（{pre_n}）のCP上限**：**CP"
+                      f" {min(cps)}〜{max(cps)}** 以上だと進化後に **CP{cap} 超過**！"
                   )
-                  rank_disp = res_9db["rank_disp"]
-                  consider_best_iv(ivs, rank_disp, it["src"], f"9db（{p_name}）")
-              else:
+                  st.code(f"{pre_n}&cp-{min(cps)-1}", language=None)
+
+              rows = []
+              for it in items:
+                iv = it["iv"]
+                if not iv:
+                  rows.append({
+                      "元": it["src"],
+                      "個体値": "-",
+                      "順位": "-",
+                      "進化前上限": "-",
+                      "進化後CP": "-",
+                  })
+                  continue
+
+                ivs = f"{iv[0]}/{iv[1]}/{iv[2]}"
+                pl_num = None
+                after_cp = "-"
+                rank_disp = "-"
+
+                if iv in rmap:
+                  inf = rmap[iv]
+                  pl_num = parse_pl(inf["pl"])
+                  after_cp = f"CP{inf['cp']} (PL{inf['pl']})"
+                  rank_disp = f"{inf['r']}位"
+                  consider_best_iv(
+                      ivs, rank_disp, it["src"], f"URL表（{p_name}）"
+                  )
+                elif is_9db:
+                  res_9db = query_9db_single_iv(url.strip(), *iv)
+                  if res_9db:
+                    pl_num = res_9db["pl"]
+                    after_cp = (
+                        f"{res_9db['cp']} (PL{pl_num:g})"
+                        if pl_num is not None
+                        else res_9db["cp"]
+                    )
+                    rank_disp = res_9db["rank_disp"]
+                    consider_best_iv(
+                        ivs, rank_disp, it["src"], f"9db（{p_name}）"
+                    )
+                else:
+                  rows.append({
+                      "元": it["src"],
+                      "個体値": ivs,
+                      "順位": "圏外",
+                      "進化前上限": "-",
+                      "進化後CP": "-",
+                  })
+                  continue
+
+                ps = calc_pre_evo_limit_text(
+                    post_st,
+                    pre_n,
+                    pre_st,
+                    iv,
+                    cap,
+                    pl_num if pl_num is not None else max_pl,
+                )
+
                 rows.append({
                     "元": it["src"],
                     "個体値": ivs,
-                    "順位": "圏外",
-                    "進化前上限": "-",
-                    "進化後CP": "-",
+                    "順位": rank_disp,
+                    "進化前上限": ps,
+                    "進化後CP": after_cp,
                 })
-                continue
 
-              ps = calc_pre_evo_limit_text(
-                  post_st,
-                  pre_n,
-                  pre_st,
-                  iv,
-                  cap,
-                  pl_num if pl_num is not None else max_pl,
+              st.dataframe(
+                  pd.DataFrame(rows), use_container_width=True, hide_index=True
               )
+          except Exception as e:
+            st.error(f"URL解析エラー: {e}")
 
-              rows.append({
-                  "元": it["src"],
-                  "個体値": ivs,
-                  "順位": rank_disp,
-                  "進化前上限": ps,
-                  "進化後CP": after_cp,
-              })
-
-            st.dataframe(
-                pd.DataFrame(rows), use_container_width=True, hide_index=True
-            )
-        except Exception as e:
-          st.error(f"URL解析エラー: {e}")
-
-    # =========================
-    # 2. 自分で貼った画像判定セクション（Gemini読み取り＆照合）
-    # =========================
-    if use_ref_img:
-      st.markdown("---")
-      st.header("🖼️ 自分で貼った画像判定の結果")
-      if not api_key:
-        st.error("GEMINI_API_KEY が Streamlit Secrets に設定されていません。")
-      else:
-        with st.spinner("画像と個体値を高速照合中..."):
-          try:
-            rank_variants = []
-            for rf in ref_files:
-              img = Image.open(rf)
-              rank_variants.extend(build_rank_image_variants(img))
-            img_ai_res = ask_gemini_check_in_image(
-                api_key,
-                tuple(rank_variants),
-                target_ivs_tuple,
-            )
-
-            det_poke = (img_ai_res.get("pokemon") or "").strip()
-            det_cap = img_ai_res.get("cp_cap")
+      # =========================
+      # 2. 自分で貼った画像判定セクション（Gemini読み取り＆照合）
+      # =========================
+      if use_ref_img:
+        st.markdown("---")
+        st.header("🖼️ 自分で貼った画像判定の結果")
+        if not api_key:
+          st.error("GEMINI_API_KEY が Streamlit Secrets に設定されていません。")
+        else:
+          with st.spinner("画像と個体値を高速照合中..."):
             try:
-              det_cap_int = int(det_cap) if det_cap is not None else None
-            except Exception:
-              det_cap_int = None
-
-            post_st, pre_n, pre_st = (
-                find_stats(det_poke) if det_poke else (None, "", None)
-            )
-            if pre_st:
-              cap_disp = f"CP{det_cap_int} " if det_cap_int else ""
-              st.caption(
-                  f"⚠️ **進化前（{pre_n}）の目安**：このCP以上だと進化後に {cap_disp}超過に注意"
+              rank_variants = []
+              for rf in ref_files:
+                img = Image.open(rf)
+                rank_variants.extend(build_rank_image_variants(img))
+              img_ai_res = ask_gemini_check_in_image(
+                  api_key,
+                  tuple(rank_variants),
+                  target_ivs_tuple,
               )
 
-            img_rows = []
-            for r in img_ai_res.get("results", []):
-              found_val = str(r.get("found", "")).strip()
-              rank_val = r.get("rank", "-")
-              iv_val = r.get("iv", "-")
-              loc_val = r.get("location", "-")
-              src_val = r.get("source", "-")
-              if found_val == "あり":
-                consider_best_iv(iv_val, rank_val, src_val, f"画像:{loc_val}")
+              det_poke = (img_ai_res.get("pokemon") or "").strip()
+              det_cap = img_ai_res.get("cp_cap")
+              try:
+                det_cap_int = int(det_cap) if det_cap is not None else None
+              except Exception:
+                det_cap_int = None
 
-              pre_limit_str = "-"
-              m_iv = re.fullmatch(
-                  r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*",
-                  str(iv_val or ""),
+              post_st, pre_n, pre_st = (
+                  find_stats(det_poke) if det_poke else (None, "", None)
               )
-              if m_iv and pre_st:
-                iv_t = (
-                    int(m_iv.group(1)),
-                    int(m_iv.group(2)),
-                    int(m_iv.group(3)),
+              if pre_st:
+                cap_disp = f"CP{det_cap_int} " if det_cap_int else ""
+                st.caption(
+                    f"⚠️ **進化前（{pre_n}）の目安**：このCP以上だと進化後に {cap_disp}超過に注意"
                 )
-                if all(0 <= x <= 15 for x in iv_t):
-                  pre_limit_str = calc_pre_evo_limit_text(
-                      post_st, pre_n, pre_st, iv_t, det_cap_int
+
+              img_rows = []
+              for r in img_ai_res.get("results", []):
+                found_val = str(r.get("found", "")).strip()
+                rank_val = r.get("rank", "-")
+                iv_val = r.get("iv", "-")
+                loc_val = r.get("location", "-")
+                src_val = r.get("source", "-")
+                if found_val == "あり":
+                  consider_best_iv(
+                      iv_val, rank_val, src_val, f"画像:{loc_val}"
                   )
 
-              img_rows.append({
-                  "指定元": src_val,
-                  "個体値": iv_val,
-                  "完全一致": found_val or "-",
-                  "順位": rank_val,
-                  "進化前上限": pre_limit_str,
-                  "画像内のどこ": loc_val,
-                  "メモ": r.get("detail", "-"),
-              })
-            if img_rows:
-              st.dataframe(
-                  pd.DataFrame(img_rows),
-                  use_container_width=True,
-                  hide_index=True,
-              )
-            if img_ai_res.get("summary"):
-              st.caption(f"画像まとめ：{img_ai_res['summary']}")
-          except Exception as e:
-            st.error(f"画像照合エラー: {e}")
+                pre_limit_str = "-"
+                m_iv = re.fullmatch(
+                    r"\s*(\d{1,2})\s*/\s*(\d{1,2})\s*/\s*(\d{1,2})\s*",
+                    str(iv_val or ""),
+                )
+                if m_iv and pre_st:
+                  iv_t = (
+                      int(m_iv.group(1)),
+                      int(m_iv.group(2)),
+                      int(m_iv.group(3)),
+                  )
+                  if all(0 <= x <= 15 for x in iv_t):
+                    pre_limit_str = calc_pre_evo_limit_text(
+                        post_st, pre_n, pre_st, iv_t, det_cap_int
+                    )
 
-    if st.session_state.best_iv_record:
-      b = st.session_state.best_iv_record
-      st.success(
-          f"🏆 **ヒットした中で一番いい順位**：**{b['iv_str']}**（**{b['rank_str']}** /"
-          f" {b['source']}・{b['where']}）を保存したよ！"
-      )
+                img_rows.append({
+                    "指定元": src_val,
+                    "個体値": iv_val,
+                    "完全一致": found_val or "-",
+                    "順位": rank_val,
+                    "進化前上限": pre_limit_str,
+                    "画像内のどこ": loc_val,
+                    "メモ": r.get("detail", "-"),
+                })
+              if img_rows:
+                st.dataframe(
+                    pd.DataFrame(img_rows),
+                    use_container_width=True,
+                    hide_index=True,
+                )
+              if img_ai_res.get("summary"):
+                st.caption(f"画像まとめ：{img_ai_res['summary']}")
+            except Exception as e:
+              st.error(f"画像照合エラー: {e}")
+
+      if st.session_state.best_iv_record:
+        b = st.session_state.best_iv_record
+        st.success(
+            f"🏆 **ヒットした中で一番いい順位**：**{b['iv_str']}**（**{b['rank_str']}** /"
+            f" {b['source']}・{b['where']}）を保存したよ！"
+        )
