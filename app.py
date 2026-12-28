@@ -14,42 +14,7 @@ import streamlit as st
 
 DATA_FILE = Path("url_history.json")
 
-st.set_page_config(page_title="ポケGO 個体値チェッカー", layout="centered")
-
-st.markdown(
-    """
-    <style>
-      .stApp { background: #f8fafc; color: #0f172a; }
-      .iv-section-title {
-        font-size: 14px;
-        font-weight: 700;
-        color: #1e293b;
-        margin: 10px 0 4px 0;
-      }
-      .iv-picked {
-        font-size: 13px;
-        font-weight: 700;
-        color: #be123c;
-        margin-bottom: 6px;
-      }
-      /* 0〜15の横並び丸ボタン風 */
-      div[data-testid="stHorizontalBlock"] button {
-        border-radius: 999px !important;
-        padding: 0.15rem 0 !important;
-        min-height: 2.0rem !important;
-        font-size: 0.82rem !important;
-        font-weight: 700 !important;
-      }
-      .hist-url {
-        font-size: 11px;
-        color: #64748b;
-        word-break: break-all;
-        margin: -4px 0 8px 0;
-      }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+st.set_page_config(page_title="個体値チェッカー", layout="centered")
 
 
 def get_client() -> genai.Client | None:
@@ -202,7 +167,7 @@ def compare_iv_with_gemini(
   return json.loads(res.text or "{}")
 
 
-# --- Session State ---
+# --- State ---
 if "history" not in st.session_state:
   st.session_state.history = load_history()
 if "url_input" not in st.session_state:
@@ -210,11 +175,11 @@ if "url_input" not in st.session_state:
 if "last_tracked_url" not in st.session_state:
   st.session_state.last_tracked_url = ""
 if "iv_atk" not in st.session_state:
-  st.session_state.iv_atk = 0
+  st.session_state.iv_atk = None
 if "iv_def" not in st.session_state:
-  st.session_state.iv_def = 15
+  st.session_state.iv_def = None
 if "iv_sta" not in st.session_state:
-  st.session_state.iv_sta = 15
+  st.session_state.iv_sta = None
 if "max_levels" not in st.session_state:
   st.session_state.max_levels = [51]
 if "compare_result" not in st.session_state:
@@ -230,67 +195,172 @@ def on_url_change() -> None:
     st.session_state.last_tracked_url = current
 
 
-def render_iv_row(label: str, state_key: str) -> int:
-  current = st.session_state[state_key]
-  st.markdown(
-      f'<div class="iv-section-title">{label} <span'
-      f' style="color:#e11d48;">● {current}</span></div>',
-      unsafe_allow_html=True,
-  )
-  cols = st.columns(16, gap="small")
-  for n in range(16):
-    is_selected = current == n
-    btn_type = "primary" if is_selected else "secondary"
-    if cols[n].button(
-        str(n), key=f"{state_key}_{n}", type=btn_type, use_container_width=True
-    ):
-      st.session_state[state_key] = n
-      st.rerun()
-  return st.session_state[state_key]
-
-
-# --- URL入力 ---
-url_val = st.text_input(
-    "URL",
-    key="url_input",
-    on_change=on_url_change,
-    placeholder="URLを貼る（消しても履歴に残る）",
-)
-
-u_col1, u_col2, u_col3 = st.columns(3)
-if u_col1.button("クリア", use_container_width=True):
-  if st.session_state.url_input.strip():
-    record_url_history(st.session_state.url_input.strip())
-  st.session_state.url_input = ""
-  st.rerun()
-
-if u_col2.button("URL判定", type="primary", use_container_width=True):
-  if url_val.strip():
-    record_url_history(url_val.strip())
-    st.success(f"判定対象: {url_val.strip()}")
-  else:
-    st.warning("URLを貼ってね。")
-
-if u_col3.button("個体値リセット", use_container_width=True):
-  st.session_state.iv_atk = None
-  st.session_state.iv_def = None
-  st.session_state.iv_sta = None
-  st.rerun()
-
-# --- 最大レベル（2つまで選択可） ---
+# --- 画像寄りの白系CSS ---
 st.markdown(
-    '<div class="iv-section-title">最大レベル（2つまで選択可）</div>',
+    """
+    <style>
+      .stApp { background: #ffffff; color: #222222; }
+      .block-container { max-width: 540px; padding-top: 1rem; }
+      .box-btn {
+        border: 1px solid #999999;
+        background: #ffffff;
+        color: #222222;
+        text-align: center;
+        padding: 8px 6px;
+        font-weight: 700;
+        font-size: 14px;
+        margin-bottom: 8px;
+      }
+      .hdr-row {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        margin: 8px 0 4px 0;
+        font-size: 14px;
+      }
+      .hdr-title { font-weight: 700; color: #222222; }
+      .hdr-link { color: #1d6fa5; font-size: 13px; }
+      .iv-label {
+        font-size: 14px;
+        font-weight: 700;
+        color: #222222;
+        margin: 10px 0 6px 0;
+      }
+      .iv-strip {
+        display: flex;
+        gap: 4px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+      }
+      .iv-dot {
+        flex: 0 0 28px;
+        height: 28px;
+        border-radius: 999px;
+        background: #d97a7a;
+        color: #ffffff;
+        font-size: 13px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .iv-dot.selected {
+        background: #b91c1c;
+        outline: 2px solid #111827;
+      }
+      .lvl-bar {
+        display: grid;
+        grid-template-columns: repeat(4, 1fr);
+        border: 1px solid #999999;
+        margin-bottom: 10px;
+      }
+      .lvl-cell {
+        text-align: center;
+        padding: 8px 0;
+        font-size: 14px;
+        border-right: 1px solid #999999;
+        color: #333333;
+        background: #ffffff;
+      }
+      .lvl-cell:last-child { border-right: none; }
+      .lvl-cell.active {
+        background: #5a5a5a;
+        color: #ffffff;
+        font-weight: 700;
+      }
+      .log-strip {
+        display: flex;
+        gap: 6px;
+        border: 1px solid #cccccc;
+        padding: 6px;
+        overflow-x: auto;
+        background: #fafafa;
+      }
+      .log-chip {
+        flex: 0 0 auto;
+        border: 1px solid #bbbbbb;
+        background: #ffffff;
+        padding: 4px 8px;
+        font-size: 12px;
+        font-weight: 700;
+        color: #222222;
+      }
+      .url-note {
+        font-size: 11px;
+        color: #666666;
+        word-break: break-all;
+      }
+    </style>
+    """,
     unsafe_allow_html=True,
 )
-lvl_cols = st.columns(4)
-for idx, lvl in enumerate([40, 41, 50, 51]):
-  active = lvl in st.session_state.max_levels
-  if lvl_cols[idx].button(
-      f"▶ {lvl}" if active else str(lvl),
-      key=f"lvl_{lvl}",
-      type="primary" if active else "secondary",
-      use_container_width=True,
-  ):
+
+# 使い方バー（見た目再現）
+st.markdown('<div class="box-btn">使い方 ∨</div>', unsafe_allow_html=True)
+
+# ポケモン / クリア  ＆  ログ / 過去全件
+top_l, top_r = st.columns([1.15, 1.0], gap="small")
+
+with top_l:
+  st.markdown(
+      '<div class="hdr-row"><span class="hdr-title">ポケモン'
+      ' (URL)</span><span class="hdr-link">クリア</span></div>',
+      unsafe_allow_html=True,
+  )
+  url_val = st.text_input(
+      "URL",
+      key="url_input",
+      label_visibility="collapsed",
+      on_change=on_url_change,
+      placeholder="URLを貼る",
+  )
+  c_clr, c_chk = st.columns(2, gap="small")
+  if c_clr.button("クリア", use_container_width=True):
+    if st.session_state.url_input.strip():
+      record_url_history(st.session_state.url_input.strip())
+    st.session_state.url_input = ""
+    st.rerun()
+  if c_chk.button("判定", type="primary", use_container_width=True):
+    if url_val.strip():
+      record_url_history(url_val.strip())
+      st.success(f"対象URL: {url_val.strip()}")
+
+with top_r:
+  st.markdown(
+      '<div class="hdr-row"><span class="hdr-title">ログ</span><span'
+      ' class="hdr-link">過去全件</span></div>',
+      unsafe_allow_html=True,
+  )
+  if st.session_state.history:
+    chips = "".join(
+        f'<span class="log-chip">{item.get("name","")}</span>'
+        for item in st.session_state.history[:6]
+    )
+    st.markdown(f'<div class="log-strip">{chips}</div>', unsafe_allow_html=True)
+  else:
+    st.markdown(
+        '<div class="log-strip"><span class="url-note">なし</span></div>',
+        unsafe_allow_html=True,
+    )
+
+st.markdown(
+    '<div class="box-btn">厳選用検索コードの取得 ∨</div>', unsafe_allow_html=True
+)
+
+# 最大レベル（2つまで選択可）
+st.markdown(
+    '<div class="iv-label">最大レベル(2つまで選択可)</div>',
+    unsafe_allow_html=True,
+)
+lvl_html = "".join(
+    f'<div class="lvl-cell {"active" if lvl in st.session_state.max_levels else ""}">'
+    f'{"▶ " if lvl in st.session_state.max_levels else ""}{lvl}</div>'
+    for lvl in [40, 41, 50, 51]
+)
+st.markdown(f'<div class="lvl-bar">{lvl_html}</div>', unsafe_allow_html=True)
+lvl_cols = st.columns(4, gap="small")
+for i, lvl in enumerate([40, 41, 50, 51]):
+  if lvl_cols[i].button(str(lvl), key=f"lvl_btn_{lvl}", use_container_width=True):
     cur = list(st.session_state.max_levels)
     if lvl in cur:
       cur.remove(lvl)
@@ -301,22 +371,40 @@ for idx, lvl in enumerate([40, 41, 50, 51]):
     st.session_state.max_levels = cur
     st.rerun()
 
-# --- こうげき / ぼうぎょ / HP（0〜15 横並び丸ボタン） ---
-atk_val = render_iv_row("こうげき", "iv_atk")
-def_val = render_iv_row("ぼうぎょ", "iv_def")
-sta_val = render_iv_row("HP", "iv_sta")
-target_iv = (atk_val, def_val, sta_val)
+st.markdown('<div class="box-btn">表示オプション ∨</div>', unsafe_allow_html=True)
 
-st.markdown(
-    f'<div class="iv-picked">選択中: {atk_val} / {def_val} / {sta_val}（最大Lv:'
-    f' {", ".join(map(str, st.session_state.max_levels)) or "指定なし"}）</div>',
-    unsafe_allow_html=True,
-)
 
-# --- 画像を選んで比べる（ここだけGemini） ---
+def render_red_dots(label: str, state_key: str) -> int | None:
+  selected = st.session_state[state_key]
+  st.markdown(f'<div class="iv-label">{label}</div>', unsafe_allow_html=True)
+  dots = "".join(
+      f'<span class="iv-dot {"selected" if selected == n else ""}">{n}</span>'
+      for n in range(16)
+  )
+  st.markdown(f'<div class="iv-strip">{dots}</div>', unsafe_allow_html=True)
+  # 実際のタップ用（コンパクトに2行8列で押しやすく）
+  r1 = st.columns(8, gap="small")
+  for n in range(8):
+    if r1[n].button(str(n), key=f"{state_key}_{n}", use_container_width=True):
+      st.session_state[state_key] = None if selected == n else n
+      st.rerun()
+  r2 = st.columns(8, gap="small")
+  for n in range(8, 16):
+    if r2[n - 8].button(
+        str(n), key=f"{state_key}_{n}", use_container_width=True
+    ):
+      st.session_state[state_key] = None if selected == n else n
+      st.rerun()
+  return st.session_state[state_key]
+
+
+atk_val = render_red_dots("こうげき", "iv_atk")
+def_val = render_red_dots("ぼうぎょ", "iv_def")
+sta_val = render_red_dots("HP", "iv_sta")
+
+# 画像を選んで比べる（ここだけGemini）
 uploaded = st.file_uploader(
-    "画像を選んで比べる（Gemini照合）",
-    type=["png", "jpg", "jpeg", "webp"],
+    "画像を選んで比べる（Gemini）", type=["png", "jpg", "jpeg", "webp"]
 )
 if uploaded is not None:
   pil_img = Image.open(uploaded).convert("RGB")
@@ -330,7 +418,7 @@ if uploaded is not None:
         comp = compare_iv_with_gemini(
             client=client,
             image=pil_img,
-            target_iv=target_iv,
+            target_iv=(atk_val, def_val, sta_val),
             max_levels=st.session_state.max_levels,
             url_context=url_val.strip(),
         )
@@ -347,34 +435,28 @@ comp = st.session_state.compare_result
 if comp is not None:
   if comp.get("found"):
     st.success(
-        f"一致あり: {target_iv}（{comp.get('pokemon_name','')} / "
-        f"{comp.get('side')} / 順位 {comp.get('rank_text')} / CP"
-        f" {comp.get('cp')}）"
+        f"一致あり: ({atk_val}, {def_val}, {sta_val}) /"
+        f" {comp.get('pokemon_name','')} / {comp.get('side')} / 順位"
+        f" {comp.get('rank_text')} / CP {comp.get('cp')}"
     )
   else:
     st.warning("画像内に該当する個体値は見つからなかったよ。")
   if comp.get("note"):
     st.caption(comp["note"])
 
-st.divider()
-
-# --- 履歴（押すとURLが貼られる＋一括削除） ---
-h_left, h_right = st.columns([3, 1])
-h_left.subheader("履歴")
-if h_right.button("一括削除", use_container_width=True):
+# 履歴一覧（押すとURLが貼られる＋一括削除）
+h_l, h_r = st.columns([3, 1])
+h_l.markdown("**履歴（タップでURLを貼る）**")
+if h_r.button("一括削除", use_container_width=True):
   st.session_state.history = []
   save_history([])
   st.rerun()
 
-if not st.session_state.history:
-  st.caption("履歴はないよ。")
-else:
-  for idx, item in enumerate(st.session_state.history):
-    name = item.get("name", "名称未設定")
-    url = item.get("url", "")
-    t = item.get("time", "")
-    if st.button(f"{name}  ({t})", key=f"hist_{idx}", use_container_width=True):
-      st.session_state.url_input = url
-      st.session_state.last_tracked_url = url
-      st.rerun()
-    st.markdown(f'<div class="hist-url">{url}</div>', unsafe_allow_html=True)
+for idx, item in enumerate(st.session_state.history):
+  name = item.get("name", "名称未設定")
+  url = item.get("url", "")
+  if st.button(name, key=f"hist_pick_{idx}", use_container_width=True):
+    st.session_state.url_input = url
+    st.session_state.last_tracked_url = url
+    st.rerun()
+  st.markdown(f'<div class="url-note">{url}</div>', unsafe_allow_html=True)
