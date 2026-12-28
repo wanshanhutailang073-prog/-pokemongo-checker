@@ -571,15 +571,9 @@ def ask_gemini_check_in_image(
     target_lines.append(f"- {obj['label']}: {obj['iv']}")
 
   prompt = "\n".join([
-      "あなたはポケモンGOのPvP厳選表の読み取り＆照合アシスタントです。",
-      (
-          "まず画像内の表（左右2つある場合は両方、赤枠の内外もすべて）から"
-          "個体値（攻/防/HP）と順位を読み取り、その後に指定個体値と照合してください。"
-      ),
-      "【厳守】",
-      "1. 攻・防・HPの3つが完全一致する行だけを found='あり' にする。",
-      "2. 1だけ違う個体値がある場合は found='なし' のまま detail に書く。",
-      "3. 必ずJSON形式のみで返答する。",
+      "ポケモンGOの個体値表から、指定された個体値（攻/防/HP）が書かれている行を探してください。",
+      "赤枠の有無や強調は合否に影響しません。画像内の表（左右両方）に攻/防/HPが一致する行があれば found='あり'、なければ found='なし' にしてください。",
+      "results と summary の結論は必ず一致させてください。",
       json.dumps(
           {
               "pokemon": "対象ポケモン名",
@@ -589,12 +583,12 @@ def ask_gemini_check_in_image(
                       "source": "指定元",
                       "iv": "攻/防/HP",
                       "found": "あり / なし",
-                      "rank": "順位（例: 11位 / 該当なし）",
-                      "location": "左の表 / 右の表 / 赤枠内 / 赤枠外",
-                      "detail": "CP・PL・1ずれ候補メモ",
+                      "rank": "順位（例: 4位(11) / 該当なし）",
+                      "location": "左の表 / 右の表",
+                      "detail": "PL・CP・赤枠の有無",
                   }
               ],
-              "summary": "まとめ",
+              "summary": "resultsと同じ結論の短い一文",
           },
           ensure_ascii=False,
       ),
@@ -615,20 +609,27 @@ def ask_gemini_check_in_image(
   )
   parsed = _parse_json_dict(resp.text)
   if parsed and isinstance(parsed.get("results"), list):
+    for r in parsed["results"]:
+      found_val = str(r.get("found", "")).strip()
+      rank_val = str(r.get("rank", "")).strip()
+      if found_val == "あり" and (not rank_val or "該当なし" in rank_val):
+        r["rank"] = "表内で確認"
+      if found_val == "なし" and (
+          "位" in rank_val and "該当なし" not in rank_val
+      ):
+        r["found"] = "あり"
     return parsed
   return {
       "pokemon": "",
       "cp_cap": None,
-      "results": [
-          {
-              "source": "画像AI判定",
-              "iv": "-",
-              "found": "-",
-              "rank": "テキスト出力を確認",
-              "location": "-",
-              "detail": resp.text or "",
-          }
-      ],
+      "results": [{
+          "source": "画像AI判定",
+          "iv": "-",
+          "found": "-",
+          "rank": "テキスト出力を確認",
+          "location": "-",
+          "detail": resp.text or "",
+      }],
       "summary": "",
   }
 
