@@ -548,7 +548,7 @@ def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
     )
 
   resp = client.models.generate_content(
-      model="gemini-2.5-flash",
+      model="gemini-3.5-flash-lite",
       contents=contents,
   )
   parsed = _parse_json_dict(resp.text)
@@ -610,7 +610,7 @@ def ask_gemini_check_in_image(
     )
 
   resp = client.models.generate_content(
-      model="gemini-2.5-flash",
+      model="gemini-3.5-flash-lite",
       contents=contents,
   )
   parsed = _parse_json_dict(resp.text)
