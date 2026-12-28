@@ -445,12 +445,12 @@ def get_gemini_api_key():
 
 def enhance_for_digits(pil_img):
   sharp = pil_img.filter(ImageFilter.SHARPEN)
-  sharp = ImageEnhance.Contrast(sharp).enhance(1.2)
-  sharp = ImageEnhance.Sharpness(sharp).enhance(1.4)
+  sharp = ImageEnhance.Contrast(sharp).enhance(1.15)
+  sharp = ImageEnhance.Sharpness(sharp).enhance(1.2)
   return sharp
 
 
-def pil_to_jpeg_bytes(pil_img, max_side=1600, quality=88):
+def pil_to_jpeg_bytes(pil_img, max_side=1800, quality=92):
   img = pil_img.convert("RGB")
   w, h = img.size
   if max(w, h) > max_side:
@@ -465,21 +465,29 @@ def pil_to_jpeg_bytes(pil_img, max_side=1600, quality=88):
 
 
 def build_rank_image_variants(pil_img):
-  """高速化のため、横長3列のときだけ3分割＋元画像の計4枚に絞る"""
+  """横長2表に強い分割：元画像・左半分・右半分"""
   img = pil_img.convert("RGB")
   w, h = img.size
-  variants = [
-      ("元画像", pil_to_jpeg_bytes(enhance_for_digits(img), max_side=1600))
-  ]
-  if w >= h * 1.2:
-    thirds = [
-        ("左の表", (0, 0, int(w * 0.36), h)),
-        ("中央の表", (int(w * 0.32), 0, int(w * 0.68), h)),
-        ("右の表", (int(w * 0.64), 0, w, h)),
-    ]
-    for label, box in thirds:
-      crop = enhance_for_digits(img.crop(box))
-      variants.append((label, pil_to_jpeg_bytes(crop, max_side=1500)))
+  variants = [("元画像", pil_to_jpeg_bytes(img, max_side=1800, quality=92))]
+  if w >= h * 1.25:
+    mid = w // 2
+    overlap = int(w * 0.04)
+    variants.append((
+        "左の表",
+        pil_to_jpeg_bytes(
+            img.crop((0, 0, min(w, mid + overlap), h)),
+            max_side=1600,
+            quality=92,
+        ),
+    ))
+    variants.append((
+        "右の表",
+        pil_to_jpeg_bytes(
+            img.crop((max(0, mid - overlap), 0, w, h)),
+            max_side=1600,
+            quality=92,
+        ),
+    ))
   return variants
 
 
@@ -489,7 +497,7 @@ def crop_iv_gauge_bytes(pil_img):
   crop = enhance_for_digits(
       img.crop((int(w * 0.04), int(h * 0.58), int(w * 0.62), int(h * 0.90)))
   )
-  return pil_to_jpeg_bytes(crop, max_side=1200)
+  return pil_to_jpeg_bytes(crop, max_side=1200, quality=90)
 
 
 def _parse_json_dict(raw_text):
@@ -540,7 +548,7 @@ def ask_gemini_read_my_screenshots(api_key, shot_payloads_tuple):
     )
 
   resp = client.models.generate_content(
-      model="gemini-3.5-flash-lite",
+      model="gemini-2.5-flash",
       contents=contents,
   )
   parsed = _parse_json_dict(resp.text)
@@ -557,14 +565,21 @@ def ask_gemini_check_in_image(
 ):
   client = genai.Client(api_key=api_key)
 
-  contents = []
-  prompt_lines = [
-      "ポケモンGOの個体値・順位表照合アシスタントです。画像内の表と指定個体値を照合してください。",
-      "【厳守ルール】",
-      "1. 数字は1桁ずつ目視で正確に読み取ってください（4と2、9と7などの混同に注意）。",
-      "2. 攻・防・HPの3つが完全一致する行だけを「あり」としてください。",
-      "3. 1だけズレている個体値があれば「なし」のまま detail に「1ずれ候補: 攻/防/HP（順位・表）」を書いてください。",
-      "4. 必ずJSON形式のみで返答してください。",
+  target_lines = []
+  for item_json in target_ivs_tuple:
+    obj = json.loads(item_json)
+    target_lines.append(f"- {obj['label']}: {obj['iv']}")
+
+  prompt = "\n".join([
+      "あなたはポケモンGOのPvP厳選表の読み取り＆照合アシスタントです。",
+      (
+          "まず画像内の表（左右2つある場合は両方、赤枠の内外もすべて）から"
+          "個体値（攻/防/HP）と順位を読み取り、その後に指定個体値と照合してください。"
+      ),
+      "【厳守】",
+      "1. 攻・防・HPの3つが完全一致する行だけを found='あり' にする。",
+      "2. 1だけ違う個体値がある場合は found='なし' のまま detail に書く。",
+      "3. 必ずJSON形式のみで返答する。",
       json.dumps(
           {
               "pokemon": "対象ポケモン名",
@@ -574,33 +589,28 @@ def ask_gemini_check_in_image(
                       "source": "指定元",
                       "iv": "攻/防/HP",
                       "found": "あり / なし",
-                      "rank": "順位（例: 4位 / 該当なし）",
-                      "location": "画像内のどこ（例: 中央の表）",
-                      "detail": "1ずれ候補やCP/PLメモ",
+                      "rank": "順位（例: 11位 / 該当なし）",
+                      "location": "左の表 / 右の表 / 赤枠内 / 赤枠外",
+                      "detail": "CP・PL・1ずれ候補メモ",
                   }
               ],
               "summary": "まとめ",
           },
           ensure_ascii=False,
       ),
-  ]
-  contents.append("\n".join(prompt_lines))
+      "[確認したい個体値一覧]",
+      *target_lines,
+  ])
 
+  contents = [prompt]
   for label, rb in rank_variants_tuple:
     contents.append(f"[順位表画像: {label}]")
     contents.append(
         genai.types.Part.from_bytes(data=rb, mime_type="image/jpeg")
     )
 
-  if target_ivs_tuple:
-    lines = ["[確認したい個体値一覧]"]
-    for item_json in target_ivs_tuple:
-      obj = json.loads(item_json)
-      lines.append(f"- {obj['label']}: {obj['iv']}")
-    contents.append("\n".join(lines))
-
   resp = client.models.generate_content(
-      model="gemini-3.5-flash-lite",
+      model="gemini-2.5-flash",
       contents=contents,
   )
   parsed = _parse_json_dict(resp.text)
@@ -612,70 +622,6 @@ def ask_gemini_check_in_image(
       "results": [
           {
               "source": "画像AI判定",
-              "iv": "-",
-              "found": "-",
-              "rank": "テキスト出力を確認",
-              "location": "-",
-              "detail": resp.text or "",
-          }
-      ],
-      "summary": "",
-  }
-
-
-@st.cache_data(ttl=3600)
-def ask_gemini_compare_url_text(
-    api_key,
-    url_str,
-    page_excerpt,
-    target_ivs_tuple,
-):
-  client = genai.Client(api_key=api_key)
-
-  contents = [
-      "\n".join([
-          "URLのページ内容と指定個体値を照合してください。",
-          "1. 攻・防・HPが完全一致するものだけ「あり」にしてください。",
-          "2. 1ずれ候補があれば「なし」のまま detail に書いてください。",
-          "3. 必ずJSON形式のみで返答してください。",
-          json.dumps(
-              {
-                  "results": [
-                      {
-                          "source": "指定元",
-                          "iv": "攻/防/HP",
-                          "found": "あり / なし",
-                          "rank": "順位（例: 3位 / 該当なし）",
-                          "location": "URL内のどこ・条件",
-                          "detail": "1ずれ候補やメモ",
-                      }
-                  ],
-                  "summary": "まとめ",
-              },
-              ensure_ascii=False,
-          ),
-      ]),
-      f"[URL] {url_str}",
-      f"[抜粋]\n{(page_excerpt or '')[:8000]}",
-  ]
-  if target_ivs_tuple:
-    lines = ["[確認したい個体値一覧]"]
-    for item_json in target_ivs_tuple:
-      obj = json.loads(item_json)
-      lines.append(f"- {obj['label']}: {obj['iv']}")
-    contents.append("\n".join(lines))
-
-  resp = client.models.generate_content(
-      model="gemini-3.5-flash-lite",
-      contents=contents,
-  )
-  parsed = _parse_json_dict(resp.text)
-  if parsed and isinstance(parsed.get("results"), list):
-    return parsed
-  return {
-      "results": [
-          {
-              "source": "URL AI判定",
               "iv": "-",
               "found": "-",
               "rank": "テキスト出力を確認",
@@ -907,7 +853,9 @@ if st.session_state.saved_ivs:
   with h_col1:
     st.caption("📌 保存した個体値（1つずつ・まとめて消せます）")
   with h_col2:
-    if st.button("🗑️ 保存を全削除", key="del_all_saved_ivs", use_container_width=True):
+    if st.button(
+        "🗑️ 保存を全削除", key="del_all_saved_ivs", use_container_width=True
+    ):
       st.session_state.saved_ivs = []
       st.rerun()
 
@@ -923,7 +871,8 @@ if st.session_state.saved_ivs:
 if st.session_state.best_iv_record:
   b = st.session_state.best_iv_record
   st.info(
-      f"🏆 **自動保存された最高順位個体値**：**{b['iv_str']}**（**{b['rank_str']}** / {b['source']}・{b['where']}）"
+      f"🏆 **自動保存された最高順位個体値**：**{b['iv_str']}**（**{b['rank_str']}** /"
+      f" {b['source']}・{b['where']}）"
   )
   b1, b2 = st.columns(2)
   with b1:
@@ -1040,7 +989,7 @@ if st.button("一括判定する", type="primary", use_container_width=True):
     target_ivs_tuple = tuple(target_json_list)
 
     # =========================
-    # 1. URL判定セクション
+    # 1. URL判定セクション（AI不使用・表/9db計算のみ）
     # =========================
     if use_url:
       st.markdown("---")
@@ -1152,47 +1101,11 @@ if st.button("一括判定する", type="primary", use_container_width=True):
             st.dataframe(
                 pd.DataFrame(rows), use_container_width=True, hide_index=True
             )
-
-          if api_key:
-            with st.spinner("URL内容と照合中..."):
-              page_text = soup.get_text("\n", strip=True)
-              url_ai_res = ask_gemini_compare_url_text(
-                  api_key,
-                  url.strip(),
-                  page_text,
-                  target_ivs_tuple,
-              )
-              st.markdown("##### 🤖 URL内容との見比べ結果")
-              url_rows = []
-              for r in url_ai_res.get("results", []):
-                found_val = str(r.get("found", "")).strip()
-                rank_val = r.get("rank", "-")
-                iv_val = r.get("iv", "-")
-                loc_val = r.get("location", "-")
-                src_val = r.get("source", "-")
-                if found_val == "あり":
-                  consider_best_iv(iv_val, rank_val, src_val, f"URL:{loc_val}")
-                url_rows.append({
-                    "指定元": src_val,
-                    "個体値": iv_val,
-                    "完全一致": found_val or "-",
-                    "順位": rank_val,
-                    "URL内のどこ": loc_val,
-                    "メモ": r.get("detail", "-"),
-                })
-              if url_rows:
-                st.dataframe(
-                    pd.DataFrame(url_rows),
-                    use_container_width=True,
-                    hide_index=True,
-                )
-              if url_ai_res.get("summary"):
-                st.caption(f"URLまとめ：{url_ai_res['summary']}")
         except Exception as e:
           st.error(f"URL解析エラー: {e}")
 
     # =========================
-    # 2. 自分で貼った画像判定セクション
+    # 2. 自分で貼った画像判定セクション（Gemini読み取り＆照合）
     # =========================
     if use_ref_img:
       st.markdown("---")
@@ -1277,5 +1190,6 @@ if st.button("一括判定する", type="primary", use_container_width=True):
     if st.session_state.best_iv_record:
       b = st.session_state.best_iv_record
       st.success(
-          f"🏆 **ヒットした中で一番いい順位**：**{b['iv_str']}**（**{b['rank_str']}** / {b['source']}・{b['where']}）を保存したよ！"
+          f"🏆 **ヒットした中で一番いい順位**：**{b['iv_str']}**（**{b['rank_str']}** /"
+          f" {b['source']}・{b['where']}）を保存したよ！"
       )
