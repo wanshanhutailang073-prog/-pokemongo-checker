@@ -3,37 +3,47 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from google import genai
 from google.genai import types
 from PIL import Image
 import streamlit as st
 
-DATA_FILE = Path("saved_pokemon.json")
+DATA_FILE = Path("url_history.json")
 
-st.set_page_config(page_title="ポケGO 個体値チェッカー", layout="centered")
+st.set_page_config(page_title="ポケGO URLチェッカー", layout="centered")
 
 st.markdown(
     """
     <style>
       .stApp { background: #0f172a; color: #e2e8f0; }
-      .card {
-        background: #1e293b;
-        border: 1px solid #334155;
-        border-radius: 14px;
-        padding: 14px 16px;
-        margin-bottom: 12px;
+      .iv-row {
+        display: flex;
+        justify-content: center;
+        gap: 14px;
+        margin: 8px 0 14px 0;
       }
-      .badge {
-        display: inline-block;
-        background: #2563eb;
-        color: #fff;
-        font-size: 12px;
-        font-weight: 700;
-        padding: 2px 8px;
+      .iv-circle {
+        width: 58px;
+        height: 58px;
         border-radius: 999px;
-        margin-right: 6px;
+        border: 2px solid #38bdf8;
+        background: #1e293b;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        line-height: 1.1;
+      }
+      .iv-label { font-size: 10px; color: #94a3b8; }
+      .iv-val { font-size: 19px; font-weight: 700; color: #f8fafc; }
+      .hist-url {
+        font-size: 12px;
+        color: #94a3b8;
+        word-break: break-all;
       }
     </style>
     """,
@@ -50,44 +60,77 @@ def get_client() -> genai.Client | None:
   return genai.Client(api_key=api_key)
 
 
-def load_saved_db() -> dict[str, Any]:
+def load_history() -> list[dict[str, str]]:
   if not DATA_FILE.exists():
-    return {"items": {}, "history": []}
+    return []
   try:
-    return json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    data = json.loads(DATA_FILE.read_text(encoding="utf-8"))
+    return data if isinstance(data, list) else []
   except Exception:
-    return {"items": {}, "history": []}
+    return []
 
 
-def save_saved_db(db: dict[str, Any]) -> None:
+def save_history(history: list[dict[str, str]]) -> None:
   DATA_FILE.write_text(
-      json.dumps(db, ensure_ascii=False, indent=2), encoding="utf-8"
+      json.dumps(history, ensure_ascii=False, indent=2), encoding="utf-8"
   )
 
 
-def auto_title(iv: tuple[int, int, int], rank_text: str = "") -> str:
-  atk, defense, sta = iv
-  tags: list[str] = []
-  if (atk, defense, sta) == (15, 15, 15):
-    tags.append("理想100")
-  if atk <= 1 and defense >= 14 and sta >= 14:
-    tags.append("PvP超厳選")
-  if defense == 15 and sta == 15:
-    tags.append("高耐久")
-  if rank_text:
-    tags.append(f"順位:{rank_text}")
-  return " / ".join(tags) if tags else "通常個体"
+def guess_pokemon_name_from_url(url: str) -> str:
+  raw = url.strip()
+  if not raw:
+    return "名称未設定"
+  parsed = urlparse(raw)
+  path = unquote(parsed.path or "")
+  query = unquote(parsed.query or "")
+  # よくあるパターンからポケモン名っぽい部分を拾う
+  for m in re.finditer(r"[ぁ-んァ-ヶ一-龥A-Za-z0-9_-]{2,}", f"{path} {query}"):
+    token = m.group(0)
+    if token.lower() not in {
+        "http",
+        "https",
+        "www",
+        "pokemon",
+        "pokemongo",
+        "pvp",
+        "iv",
+        "rank",
+        "html",
+        "php",
+    }:
+      return token
+  return parsed.netloc or "名称未設定"
 
 
-def evaluate_from_url(url: str, iv: tuple[int, int, int]) -> dict[str, str]:
-  clean_url = url.strip()
-  if not clean_url:
-    return {"status": "未入力", "rank_text": "", "note": "URLを貼ってください。"}
-  return {
-      "status": "URL確認完了",
-      "rank_text": "",
-      "note": f"対象URL: {clean_url} / 個体値: {iv[0]}-{iv[1]}-{iv[2]}",
-  }
+def record_url_history(url: str, name: str | None = None) -> None:
+  clean = url.strip()
+  if not clean:
+    return
+  label = (name or "").strip() or guess_pokemon_name_from_url(clean)
+  history: list[dict[str, str]] = st.session_state.history
+  # 同じURLは先頭に寄せつつ名前があれば更新
+  existing_name = ""
+  filtered = []
+  for item in history:
+    if item.get("url") == clean:
+      existing_name = item.get("name", "")
+    else:
+      filtered.append(item)
+  final_name = (
+      label
+      if (name and name.strip())
+      else (existing_name if existing_name else label)
+  )
+  filtered.insert(
+      0,
+      {
+          "name": final_name,
+          "url": clean,
+          "time": datetime.now().strftime("%H:%M"),
+      },
+  )
+  st.session_state.history = filtered[:100]
+  save_history(st.session_state.history)
 
 
 def _crop_compare_parts(img: Image.Image) -> list[tuple[str, Image.Image]]:
@@ -114,13 +157,11 @@ def compare_iv_with_gemini(
 ) -> dict[str, Any]:
   atk, defense, sta = target_iv
   parts = _crop_compare_parts(image)
-
   contents: list[Any] = [(
-      "ポケモンGOのPvP厳選表画像と、比較したい個体値（攻/防/HP）を照合してください。"
-      "赤枠の内外や強調の有無に関係なく、左右の表も含めて全行を確認してください。\n"
-      f"比較したい個体値: {atk} / {defense} / {sta}\n"
-      f"参照URL: {url_context or 'なし'}\n"
-      "JSONで found, side, rank_text, cp, hp, note を返してください。"
+      "ポケモンGOのPvP厳選表画像と個体値（攻/防/HP）を照合してください。"
+      "赤枠の内外や左右の表も全行確認し、pokemon_name, found, side,"
+      " rank_text, cp, hp, note をJSONで返してください。\n"
+      f"個体値: {atk}/{defense}/{sta}\n参照URL: {url_context or 'なし'}"
   )]
   for label, part_img in parts:
     contents.append(f"[{label}]")
@@ -129,6 +170,7 @@ def compare_iv_with_gemini(
   schema = types.Schema(
       type=types.Type.OBJECT,
       properties={
+          "pokemon_name": types.Schema(type=types.Type.STRING),
           "found": types.Schema(type=types.Type.BOOLEAN),
           "side": types.Schema(type=types.Type.STRING),
           "rank_text": types.Schema(type=types.Type.STRING),
@@ -136,9 +178,16 @@ def compare_iv_with_gemini(
           "hp": types.Schema(type=types.Type.STRING),
           "note": types.Schema(type=types.Type.STRING),
       },
-      required=["found", "side", "rank_text", "cp", "hp", "note"],
+      required=[
+          "pokemon_name",
+          "found",
+          "side",
+          "rank_text",
+          "cp",
+          "hp",
+          "note",
+      ],
   )
-
   res = client.models.generate_content(
       model=model,
       contents=contents,
@@ -151,143 +200,130 @@ def compare_iv_with_gemini(
   return json.loads(res.text or "{}")
 
 
-if "db" not in st.session_state:
-  st.session_state.db = load_saved_db()
-if "last_rank" not in st.session_state:
-  st.session_state.last_rank = ""
+if "history" not in st.session_state:
+  st.session_state.history = load_history()
+if "url_input" not in st.session_state:
+  st.session_state.url_input = ""
+if "last_tracked_url" not in st.session_state:
+  st.session_state.last_tracked_url = ""
 if "compare_result" not in st.session_state:
   st.session_state.compare_result = None
 
-db = st.session_state.db
 
-st.title("ポケGO 個体値チェッカー")
+def on_url_change() -> None:
+  current = st.session_state.url_input.strip()
+  # 貼ったあとに消しても、直前に貼っていたURLを履歴に残す
+  if st.session_state.last_tracked_url and not current:
+    record_url_history(st.session_state.last_tracked_url)
+  if current:
+    record_url_history(current)
+    st.session_state.last_tracked_url = current
 
-tab_main, tab_saved, tab_history = st.tabs(
-    ["URL判定 / 画像比較", "保存済み", "履歴"]
+
+st.title("ポケGO URLチェッカー")
+
+# URL入力欄（消しても履歴に残る）
+url_val = st.text_input(
+    "URLを貼る",
+    key="url_input",
+    on_change=on_url_change,
+    placeholder="https://...",
 )
 
-with tab_main:
-  pokemon_name = st.text_input("ポケモン名", placeholder="例: メガヤミラミ")
-  url_input = st.text_input("URLを貼る", placeholder="https://...")
+col_clear, col_check = st.columns(2)
+if col_clear.button("URLを消す", use_container_width=True):
+  if st.session_state.url_input.strip():
+    record_url_history(st.session_state.url_input.strip())
+  st.session_state.url_input = ""
+  st.rerun()
 
-  if url_input.strip():
-    dup_names = [
-        name
-        for name, item in db["items"].items()
-        if item.get("url") == url_input.strip()
-    ]
-    if dup_names:
-      st.info(f"同じURLの保存済みデータあり: {', '.join(dup_names)}")
+if col_check.button("URLで答えを出す", type="primary", use_container_width=True):
+  if url_val.strip():
+    record_url_history(url_val.strip())
+    st.success(f"URL判定: {url_val.strip()}")
+  else:
+    st.warning("URLを貼ってね。")
 
-  c1, c2, c3 = st.columns(3)
-  atk_in = c1.number_input("攻撃", 0, 15, 0, 1)
-  def_in = c2.number_input("防御", 0, 15, 15, 1)
-  sta_in = c3.number_input("HP", 0, 15, 15, 1)
-  target_iv = (int(atk_in), int(def_in), int(sta_in))
+# 自分の答え（手書きの個体値＝丸で横並び）
+c1, c2, c3 = st.columns(3)
+atk_in = c1.number_input("攻", 0, 15, 0, 1)
+def_in = c2.number_input("防", 0, 15, 15, 1)
+sta_in = c3.number_input("HP", 0, 15, 15, 1)
+target_iv = (int(atk_in), int(def_in), int(sta_in))
 
-  if st.button("URLで答えを出す", type="primary"):
-    res = evaluate_from_url(url_input, target_iv)
-    st.session_state.last_rank = res.get("rank_text", "")
-    st.success(f"{res['status']}: {res['note']}")
+st.markdown(
+    f"""
+    <div class="iv-row">
+      <div class="iv-circle"><span class="iv-label">攻</span><span class="iv-val">{atk_in}</span></div>
+      <div class="iv-circle"><span class="iv-label">防</span><span class="iv-val">{def_in}</span></div>
+      <div class="iv-circle"><span class="iv-label">HP</span><span class="iv-val">{sta_in}</span></div>
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
-  st.divider()
-
-  uploaded = st.file_uploader(
-      "画像を選んで比べる（ここだけGemini使用）",
-      type=["png", "jpg", "jpeg", "webp"],
-  )
-  if uploaded is not None:
-    pil_img = Image.open(uploaded).convert("RGB")
-    st.image(pil_img, use_container_width=True)
-
-    if st.button("この画像と比べる（Gemini）"):
-      client = get_client()
-      if client is None:
-        st.error(
-            "GEMINI_API_KEY が見つかりません（Secrets か環境変数を確認）。"
-        )
-      else:
-        with st.spinner("画像をGeminiで照合中..."):
-          comp = compare_iv_with_gemini(
-              client=client,
-              image=pil_img,
-              target_iv=target_iv,
-              url_context=url_input.strip(),
-          )
-        st.session_state.compare_result = comp
-        if comp.get("found") and comp.get("rank_text"):
-          st.session_state.last_rank = str(comp["rank_text"])
-
-  comp = st.session_state.compare_result
-  if comp is not None:
-    if comp.get("found"):
-      st.success(
-          f"画像に一致あり: {target_iv}（{comp.get('side')} / "
-          f"順位 {comp.get('rank_text')} / CP {comp.get('cp')} / HP"
-          f" {comp.get('hp')}）"
-      )
+# 画像を選んで比べる時だけ Gemini
+uploaded = st.file_uploader(
+    "画像を選んで比べる（ここだけGemini）",
+    type=["png", "jpg", "jpeg", "webp"],
+)
+if uploaded is not None:
+  pil_img = Image.open(uploaded).convert("RGB")
+  st.image(pil_img, use_container_width=True)
+  if st.button("画像と比べる", use_container_width=True):
+    client = get_client()
+    if client is None:
+      st.error("GEMINI_API_KEY を設定してね。")
     else:
-      st.warning("画像内に該当する個体値は見つかりませんでした。")
-    if comp.get("note"):
-      st.caption(comp["note"])
+      with st.spinner("Geminiで照合中..."):
+        comp = compare_iv_with_gemini(
+            client=client,
+            image=pil_img,
+            target_iv=target_iv,
+            url_context=url_val.strip(),
+        )
+      st.session_state.compare_result = comp
+      detected_name = (comp.get("pokemon_name") or "").strip()
+      if detected_name and st.session_state.history:
+        # 直近の履歴のポケモン名を画像から取れた名前に更新
+        if url_val.strip():
+          record_url_history(url_val.strip(), name=detected_name)
+        else:
+          st.session_state.history[0]["name"] = detected_name
+          save_history(st.session_state.history)
 
-  title = auto_title(target_iv, st.session_state.last_rank)
-  st.markdown(
-      f'<div class="card"><span class="badge">自動称号</span>{title}</div>',
-      unsafe_allow_html=True,
-  )
-
-  col_save, col_hist = st.columns(2)
-  if col_save.button("ポケモン名で保存", use_container_width=True):
-    name = pokemon_name.strip() or "名称未設定"
-    entry = {
-        "name": name,
-        "url": url_input.strip(),
-        "iv": list(target_iv),
-        "rank": st.session_state.last_rank,
-        "title": title,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-    }
-    db["items"][name] = entry
-    db["history"].insert(0, entry)
-    db["history"] = db["history"][:100]
-    save_saved_db(db)
-    st.success(f"「{name}」を保存しました。")
-
-  if col_hist.button("履歴に追加", use_container_width=True):
-    entry = {
-        "name": pokemon_name.strip() or "名称未設定",
-        "url": url_input.strip(),
-        "iv": list(target_iv),
-        "rank": st.session_state.last_rank,
-        "title": title,
-        "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
-    }
-    db["history"].insert(0, entry)
-    db["history"] = db["history"][:100]
-    save_saved_db(db)
-    st.success("履歴に追加しました。")
-
-with tab_saved:
-  if not db["items"]:
-    st.caption("保存済みデータはありません。")
-  for name, item in db["items"].items():
-    st.markdown(
-        f'<div class="card"><b>{name}</b> <span'
-        f' class="badge">{item.get("title","")}</span><br>'
-        f'個体値: {item.get("iv")} / 更新: {item.get("updated_at","")}<br>'
-        f'{item.get("url","")}</div>',
-        unsafe_allow_html=True,
+comp = st.session_state.compare_result
+if comp is not None:
+  if comp.get("found"):
+    st.success(
+        f"一致あり: {target_iv}（{comp.get('pokemon_name','')} / "
+        f"{comp.get('side')} / 順位 {comp.get('rank_text')} / CP"
+        f" {comp.get('cp')}）"
     )
+  else:
+    st.warning("画像内に該当する個体値は見つからなかったよ。")
+  if comp.get("note"):
+    st.caption(comp["note"])
 
-with tab_history:
-  if not db["history"]:
-    st.caption("履歴はありません。")
-  for item in db["history"]:
-    st.markdown(
-        f'<div class="card"><b>{item.get("name","")}</b> —'
-        f' {item.get("title","")}<br>'
-        f'個体値: {item.get("iv")} / {item.get("updated_at","")}<br>'
-        f'{item.get("url","")}</div>',
-        unsafe_allow_html=True,
-    )
+st.divider()
+
+# 履歴（押すとURLが貼られる＋一括削除）
+h_left, h_right = st.columns([3, 1])
+h_left.subheader("履歴")
+if h_right.button("一括削除", use_container_width=True):
+  st.session_state.history = []
+  save_history([])
+  st.rerun()
+
+if not st.session_state.history:
+  st.caption("履歴はないよ。")
+else:
+  for idx, item in enumerate(st.session_state.history):
+    name = item.get("name", "名称未設定")
+    url = item.get("url", "")
+    t = item.get("time", "")
+    if st.button(f"{name}  ({t})", key=f"hist_{idx}", use_container_width=True):
+      st.session_state.url_input = url
+      st.session_state.last_tracked_url = url
+      st.rerun()
+    st.markdown(f'<div class="hist-url">{url}</div>', unsafe_allow_html=True)
