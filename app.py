@@ -1,7 +1,7 @@
+from datetime import datetime
 import io
 import json
 import os
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,6 @@ DATA_FILE = Path("saved_pokemon.json")
 
 st.set_page_config(page_title="ポケGO 個体値チェッカー", layout="centered")
 
-# 元のCSSがある場合はこの中だけを差し替え
 st.markdown(
     """
     <style>
@@ -80,12 +79,10 @@ def auto_title(iv: tuple[int, int, int], rank_text: str = "") -> str:
   return " / ".join(tags) if tags else "通常個体"
 
 
-# --- 既存のURLベース判定ロジック（ここに元の計算式があれば移植） ---
 def evaluate_from_url(url: str, iv: tuple[int, int, int]) -> dict[str, str]:
   clean_url = url.strip()
   if not clean_url:
     return {"status": "未入力", "rank_text": "", "note": "URLを貼ってください。"}
-  # 元のURL照合・計算処理がある場合はここへ繋ぐ
   return {
       "status": "URL確認完了",
       "rank_text": "",
@@ -93,7 +90,6 @@ def evaluate_from_url(url: str, iv: tuple[int, int, int]) -> dict[str, str]:
   }
 
 
-# --- 画像を選んで比べる時だけ使う Gemini 照合 ---
 def _crop_compare_parts(img: Image.Image) -> list[tuple[str, Image.Image]]:
   w, h = img.size
   parts: list[tuple[str, Image.Image]] = [("full", img)]
@@ -105,7 +101,6 @@ def _crop_compare_parts(img: Image.Image) -> list[tuple[str, Image.Image]]:
 
 def _image_to_part(img: Image.Image) -> types.Part:
   buf = io.BytesIO()
-  # シャープネスや縮小をかけず、数字潰れを防ぐ
   img.save(buf, format="PNG")
   return types.Part.from_bytes(data=buf.getvalue(), mime_type="image/png")
 
@@ -167,7 +162,9 @@ db = st.session_state.db
 
 st.title("ポケGO 個体値チェッカー")
 
-tab_main, tab_saved, tab_history = st.tabs(["URL判定 / 画像比較", "保存済み", "履歴"])
+tab_main, tab_saved, tab_history = st.tabs(
+    ["URL判定 / 画像比較", "保存済み", "履歴"]
+)
 
 with tab_main:
   pokemon_name = st.text_input("ポケモン名", placeholder="例: メガヤミラミ")
@@ -188,7 +185,6 @@ with tab_main:
   sta_in = c3.number_input("HP", 0, 15, 15, 1)
   target_iv = (int(atk_in), int(def_in), int(sta_in))
 
-  # 1. URLから答えを出す（Gemini不使用）
   if st.button("URLで答えを出す", type="primary"):
     res = evaluate_from_url(url_input, target_iv)
     st.session_state.last_rank = res.get("rank_text", "")
@@ -196,7 +192,6 @@ with tab_main:
 
   st.divider()
 
-  # 2. 画像を選んで比べる時だけ Gemini で読み取る
   uploaded = st.file_uploader(
       "画像を選んで比べる（ここだけGemini使用）",
       type=["png", "jpg", "jpeg", "webp"],
@@ -208,7 +203,9 @@ with tab_main:
     if st.button("この画像と比べる（Gemini）"):
       client = get_client()
       if client is None:
-        st.error("GEMINI_API_KEY が見つかりません（Secrets か環境変数を確認）。")
+        st.error(
+            "GEMINI_API_KEY が見つかりません（Secrets か環境変数を確認）。"
+        )
       else:
         with st.spinner("画像をGeminiで照合中..."):
           comp = compare_iv_with_gemini(
@@ -226,7 +223,8 @@ with tab_main:
     if comp.get("found"):
       st.success(
           f"画像に一致あり: {target_iv}（{comp.get('side')} / "
-          f"順位 {comp.get('rank_text')} / CP {comp.get('cp')} / HP {comp.get('hp')}）"
+          f"順位 {comp.get('rank_text')} / CP {comp.get('cp')} / HP"
+          f" {comp.get('hp')}）"
       )
     else:
       st.warning("画像内に該当する個体値は見つかりませんでした。")
@@ -275,7 +273,8 @@ with tab_saved:
     st.caption("保存済みデータはありません。")
   for name, item in db["items"].items():
     st.markdown(
-        f'<div class="card"><b>{name}</b> <span class="badge">{item.get("title","")}</span><br>'
+        f'<div class="card"><b>{name}</b> <span'
+        f' class="badge">{item.get("title","")}</span><br>'
         f'個体値: {item.get("iv")} / 更新: {item.get("updated_at","")}<br>'
         f'{item.get("url","")}</div>',
         unsafe_allow_html=True,
@@ -286,7 +285,8 @@ with tab_history:
     st.caption("履歴はありません。")
   for item in db["history"]:
     st.markdown(
-        f'<div class="card"><b>{item.get("name","")}</b> — {item.get("title","")}<br>'
+        f'<div class="card"><b>{item.get("name","")}</b> —'
+        f' {item.get("title","")}<br>'
         f'個体値: {item.get("iv")} / {item.get("updated_at","")}<br>'
         f'{item.get("url","")}</div>',
         unsafe_allow_html=True,
